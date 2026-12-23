@@ -1,4 +1,4 @@
-using System.Diagnostics.Eventing.Reader;
+﻿using System.Diagnostics.Eventing.Reader;
 
 namespace CajaNegra;
 
@@ -14,7 +14,7 @@ public sealed class LectorEventos(Bitacora bitacora, ILogger<LectorEventos> log)
         {
             try
             {
-                var w = new EventLogWatcher(new EventLogQuery(registro, PathType.LogName, CatalogoEventos.Consulta(registro)));
+                var w = new EventLogWatcher(new EventLogQuery(null, PathType.LogName, CatalogoEventos.Consulta(registro)));
                 w.EventRecordWritten += (_, e) => Procesar(registro, e);
                 w.Enabled = true;
                 _vigilantes.Add(w);
@@ -22,6 +22,8 @@ public sealed class LectorEventos(Bitacora bitacora, ILogger<LectorEventos> log)
             catch (Exception e)
             {
                 log.LogWarning(e, L.T("No se pudo vigilar el registro {Registro}", "Could not watch the {Registro} log"), registro);
+                // También en eventos.csv, para que el informe diga que faltan esos eventos (clave fija + motivo).
+                bitacora.Anotar(DateTime.Now, "sesion", "CajaNegra", "", $"Registro {registro} NO disponible: {e.Message}");
             }
         }
     }

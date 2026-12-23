@@ -57,15 +57,24 @@ public static class CatalogoEventos
             && t.Proveedor.Split('|').Any(p => string.Equals(p, proveedor, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>XPath para un registro, opcionalmente limitado a un rango de tiempo (UTC).</summary>
+    /// <summary>Windows acepta como mucho 23 "EventID=" por Select: se agrupan de 10 en 10 en una consulta estructurada.</summary>
+    public const int IdsPorSelect = 10;
+
+    /// <summary>
+    /// Consulta estructurada (QueryList) para EventLogQuery con ruta null. Cada Select lleva como mucho
+    /// IdsPorSelect identificadores; los proveedores se filtran después con Buscar.
+    /// </summary>
     public static string Consulta(string registro, DateTime? desdeUtc = null, DateTime? hastaUtc = null)
     {
-        var ids = string.Join(" or ", Todos.Where(t => t.Registro == registro).Select(t => t.Id).Distinct().Select(i => $"EventID={i}"));
         var tiempo = "";
         if (desdeUtc.HasValue)
-            tiempo += $" and TimeCreated[@SystemTime>='{desdeUtc.Value:yyyy-MM-ddTHH:mm:ss.fffZ}']";
+            tiempo += $" and TimeCreated[@SystemTime&gt;='{desdeUtc.Value:yyyy-MM-ddTHH:mm:ss.fffZ}']";
         if (hastaUtc.HasValue)
-            tiempo += $" and TimeCreated[@SystemTime<='{hastaUtc.Value:yyyy-MM-ddTHH:mm:ss.fffZ}']";
-        return $"*[System[({ids}){tiempo}]]";
+            tiempo += $" and TimeCreated[@SystemTime&lt;='{hastaUtc.Value:yyyy-MM-ddTHH:mm:ss.fffZ}']";
+        var ids = Todos.Where(t => t.Registro == registro).Select(t => t.Id).Distinct().Order().ToList();
+        var selects = ids.Chunk(IdsPorSelect).Select(g =>
+            $"<Select Path=\"{registro}\">*[System[({string.Join(" or ", g.Select(i => $"EventID={i}"))}){tiempo}]]</Select>");
+        return $"<QueryList><Query Id=\"0\" Path=\"{registro}\">{string.Concat(selects)}</Query></QueryList>";
     }
 
     public static string Describir(EventRecord r)
@@ -120,18 +129,20 @@ public static class CatalogoEventos
             : (ulong.TryParse(s, out var v) ? v : 0);
 
     /// <summary>Lee los eventos ya guardados entre dos instantes (para saber cómo terminó una sesión).</summary>
-    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal) => Leer(desdeLocal, hastaLocal, out _);
+    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal) => Leer(desdeLocal, hastaLocal, out _, out _);
 
     /// <param name="leido">true si se pudo leer el registro System (aunque no haya eventos).</param>
-    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal, out bool leido)
+    /// <param name="error">Si no se pudo leer System, el motivo.</param>
+    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal, out bool leido, out string? error)
     {
         leido = false;
+        error = null;
         var lista = new List<(DateTime, Tipo, string)>();
         foreach (var registro in new[] { "System", "Application" })
         {
             try
             {
-                var consulta = new EventLogQuery(registro, PathType.LogName,
+                var consulta = new EventLogQuery(null, PathType.LogName,
                     Consulta(registro, desdeLocal.ToUniversalTime(), hastaLocal.ToUniversalTime()));
                 using var lector = new EventLogReader(consulta);
                 if (registro == "System") leido = true;
@@ -145,7 +156,7 @@ public static class CatalogoEventos
                     }
                 }
             }
-            catch { /* sin permisos o registro no disponible */ }
+            catch (Exception e) { if (registro == "System") error = e.Message; /* sin permisos, registro no disponible o consulta rechazada */ }
         }
         return lista.OrderBy(e => e.Item1).ToList();
     }

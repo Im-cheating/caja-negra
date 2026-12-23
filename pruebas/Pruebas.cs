@@ -75,8 +75,8 @@ try
         i => ["20", "60", "70", "90", "80", "50"], 120);
     L.Elegir("en");
     var en = Resumen.Generar(portatil, false);
-    // Sin eventos de Windows (aquí no hay registro), un hueco no se da por suspensión.
-    Prueba("Informe en inglés; hueco sin pruebas no se llama suspensión", en.Contains("## How it ended") && en.Contains("logged no sleep") && !en.Contains("went to sleep"));
+    // Aquí no hay registro de Windows: un hueco no se da por suspensión y el informe dice que no pudo leerlo.
+    Prueba("Informe en inglés; hueco sin registro no se llama suspensión y lo avisa", en.Contains("## How it ended") && en.Contains("could not be read") && !en.Contains("went to sleep"));
     Prueba("Informe: con dos gráficas usa la dedicada (la que da vatios)", en.Contains("| GPU W |") && !en.Contains("| 60 | 80 |"));
     L.Elegir("es");
     var es = Resumen.Generar(portatil, false);
@@ -146,6 +146,20 @@ try
     int segundaVez = 0;
     var recupera = Grupos.Activar(new Grupos.Grupo[] { new("PSU", () => { if (++segundaVez < 2) throw new Exception("ocupada"); }, Intentos: 3) }, _ => { });
     Prueba("Grupos: si al segundo intento responde, no cuenta como fallo", recupera.Count == 0);
+
+    // ---- 8. Consultas al registro de eventos: Windows acepta como mucho 23 EventID por Select ----
+    foreach (var reg in new[] { "System", "Application" })
+    {
+        var q = CatalogoEventos.Consulta(reg, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        var xml = System.Xml.Linq.XDocument.Parse(q);
+        var sel = xml.Descendants("Select").ToList();
+        var idsEnConsulta = sel.SelectMany(x => System.Text.RegularExpressions.Regex.Matches(x.Value, @"EventID=(\d+)").Select(m => int.Parse(m.Groups[1].Value))).ToHashSet();
+        var esperados = CatalogoEventos.Todos.Where(t => t.Registro == reg).Select(t => t.Id).ToHashSet();
+        Prueba($"Consulta {reg}: XML válido y ningún Select con más de 20 EventID", sel.Count > 0 && sel.All(x => System.Text.RegularExpressions.Regex.Matches(x.Value, "EventID=").Count <= 20));
+        Prueba($"Consulta {reg}: están todos los EventID del catálogo", idsEnConsulta.SetEquals(esperados));
+        Prueba($"Consulta {reg}: filtro de tiempo en cada Select", sel.All(x => x.Value.Contains("@SystemTime>=") && x.Value.Contains("@SystemTime<=")));
+    }
+    Prueba("Cierre: hueco sin poder leer el registro no afirma nada", C("hueco", [], leido: false).Contains("no se pudo leer el registro"));
 
     Prueba("Informe: GenerarSiFalta escribe resumen.md una vez", Resumen.GenerarSiFalta(portatil, false) != null && Resumen.GenerarSiFalta(portatil, false) is null);
 }

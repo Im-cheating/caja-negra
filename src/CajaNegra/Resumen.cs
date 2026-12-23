@@ -125,7 +125,8 @@ public static class Resumen
         sb.AppendLine();
 
         // 4. Momentos y alertas
-        var momentos = eventos.Where(e => e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso" or "pausa" or "reanudacion").ToList();
+        var momentos = eventos.Where(e => e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso" or "pausa" or "reanudacion"
+            || e[1] == "sesion" && e[4].StartsWith("Registro ", StringComparison.Ordinal) && e[4].Contains("NO disponible")).ToList();
         sb.AppendLine(L.T("## Momentos y alertas", "## Events and alerts"));
         sb.AppendLine();
         if (momentos.Count == 0) sb.AppendLine(L.T("Ningún evento relevante ni alerta durante la sesión.", "No relevant events or alerts during the session."));
@@ -295,11 +296,15 @@ public static class Resumen
         // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente (ver VentanaHasta).
         var siguiente = SiguienteInicio(carpeta);
         var hasta = VentanaHasta(cierre, siguiente, DateTime.Now);
-        var todos = CatalogoEventos.Leer(inicio.Value, hasta, out bool leido);
+        var todos = CatalogoEventos.Leer(inicio.Value, hasta, out bool leido, out var error);
         // Para un hueco: las pruebas de suspensión están justo alrededor (al dormirse y al despertar).
+        bool leidoAlrededor = true;
         var alrededor = cierre == "hueco" && ultima.HasValue && siguiente.HasValue
-            ? CatalogoEventos.Leer(ultima.Value.AddMinutes(-2), siguiente.Value.AddMinutes(3), out _) : [];
-        return Conclusion(cierre, ultima, siguiente, leido, todos, alrededor, lineaFin, out relevantes);
+            ? CatalogoEventos.Leer(ultima.Value.AddMinutes(-2), siguiente.Value.AddMinutes(3), out leidoAlrededor, out var error2) : [];
+        var texto = Conclusion(cierre, ultima, siguiente, leido && leidoAlrededor, todos, alrededor, lineaFin, out relevantes);
+        if (!leido) texto += L.T($"\n\n**No se pudo leer el registro System de Windows**: {Recortar(error ?? "?", 200)}. Sin él no se pueden ver apagados, pantallazos azules ni suspensiones.",
+            $"\n\n**The Windows System log could not be read**: {Recortar(error ?? "?", 200)}. Without it, shutdowns, blue screens and sleep cannot be seen.");
+        return texto;
     }
 
     /// <summary>La clave de cierre de "Fin: … [clave] (motivo)". Sin clave (versiones anteriores a la 0.10) es "ordenado"; sin línea Fin, null.</summary>
@@ -352,6 +357,9 @@ public static class Resumen
         if (rel.Any(e => e.Tipo.Proveedor == "EventLog" && e.Tipo.Id == 6008))
             return L.T("**Apagado inesperado**: Windows no pudo cerrarse bien.", "**Unexpected shutdown**: Windows could not shut down cleanly.");
 
+        if (cierre == "hueco" && !registroLeido)
+            return L.T("**Hubo un hueco sin muestras**, y no se pudo leer el registro de Windows para saber si fue una suspensión o un cuelgue.",
+                "**There was a gap without samples**, and the Windows log could not be read to tell whether it was sleep or a freeze.");
         if (cierre == "hueco")
         {
             var segundos = ultima.HasValue && siguiente.HasValue ? (siguiente.Value - ultima.Value).TotalSeconds : 0;
