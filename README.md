@@ -3,7 +3,9 @@
 **Why did my PC restart by itself? What was using the GPU at 100 %? What crashed before the blue screen?**
 Caja negra ("black box" in Spanish) is a free, open-source Windows service that records what your PC is doing **every second** and, after a crash, BSOD, freeze or unexpected shutdown, gives you a plain summary of the last minutes.
 
-[**⬇ Download the latest release**](../../releases/latest) · Windows 10/11 x64 · MIT license · [Documentación en español](LEEME.md)
+[**⬇ Download the latest release**](../../releases/latest) · Windows 11 x64 (Windows 10 untested) · MIT license · [Documentación en español](LEEME.md)
+
+> Note: the installer messages, the CSV column names and the `resumen.md` report are in Spanish. The data (numbers, process names, event IDs) is the same in any language, and AI assistants read it fine.
 
 ## What it records
 
@@ -25,7 +27,7 @@ When the next session starts, it writes a Markdown report of the previous one: *
 
 It runs as a Windows service (starts with the PC, no windows, ~150 MB RAM, ~0.2 % CPU). Logs are CSV files in `C:\ProgramData\CajaNegra\sesiones`, kept for 30 days, never sent anywhere. Uninstall with `desinstalar.ps1`.
 
-> ⚠️ **PawnIO** is a signed kernel driver needed for CPU temperature and motherboard sensors. **It may cause problems with anti-cheat games** (Valorant, FACEIT, Easy Anti-Cheat…). The installer warns you before installing it.
+> ⚠️ **PawnIO** is a signed kernel driver needed for CPU temperature and motherboard sensors. **It may cause problems with anti-cheat games** (Valorant, FACEIT, Easy Anti-Cheat…). The installer warns you before installing it. The "with PawnIO" install path has not been tested end to end yet.
 
 > The executable is not code-signed, so Windows SmartScreen may show "unknown publisher". The full source is here: review it or build it yourself with `dotnet publish src/CajaNegra -c Release`.
 
@@ -35,4 +37,10 @@ Experimental (0.9): tested on one PC (Ryzen 9 7900X3D, RTX 4070 SUPER, Windows 1
 
 Built on [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL 2.0). See [TERCEROS.md](TERCEROS.md).
 
-**Keywords:** windows crash logger, why did my pc restart, unexpected shutdown, kernel-power 41, BSOD log, hardware monitor logging, GPU temperature log, per-process GPU usage, system monitor service, PC flight recorder, black box, monitor de hardware, registro de temperaturas, pantallazo azul, por qué se reinicia mi PC.
+## FAQ
+
+**Why did my PC restart or shut down by itself?** Common causes are overheating, an unstable overclock or undervolt, a failing PSU, a driver crash or a BSOD. Windows only logs "Kernel-Power 41"; Caja negra also shows temperatures, power draw and what was running in the seconds before.
+
+**Which program is using my GPU at 100 %?** Task Manager only shows the present. Caja negra keeps per-process GPU usage for every second, so you can see it after the fact, including programs that hide when you open Task Manager.
+
+**Can it detect a crypto-miner or malware?** It flags unsigned programs, programs started from unusual folders and unsigned programs using lots of CPU or GPU. It is a diagnostic aid, not an antivirus.
