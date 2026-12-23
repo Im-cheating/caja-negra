@@ -21,7 +21,7 @@ Si el PC se reinicia solo, se apaga, se cuelga o algo se pone al 100 % sin motiv
    ```
 3. Elige **sin PawnIO** (recomendado) o **con PawnIO** (ver abajo). Para no tener que responder: `-SinPawnIO`, o `-ConPawnIO` si ya aceptas el riesgo. Al actualizar se conservan lo que elegiste y tu configuración.
 
-El instalador y los informes salen en el idioma de Windows (español o inglés). Para elegirlo: `-Idioma es` o `-Idioma en`.
+El instalador y los informes salen en el idioma de Windows (español o inglés). Para elegirlo: `-Idioma es` o `-Idioma en`. Los detalles que se grabaron en un idioma (textos de eventos y alertas) siguen en ese idioma aunque luego cambies el del informe.
 
 Se instala como servicio de Windows: arranca solo con el PC, no abre ventanas, usa unos 150 MB de RAM y muy poca CPU. El programa queda en `C:\Program Files\CajaNegra` y los registros en `C:\ProgramData\CajaNegra\sesiones`. Se borran solos a los 30 días o cuando pasan de 2 GB (primero los más antiguos), y la grabación se pausa si al disco le queda menos de 1 GB libre. En portátiles con batería se graba cada 5 segundos para gastar menos.
 

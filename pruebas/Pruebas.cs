@@ -84,6 +84,21 @@ try
     Prueba("Informe: sesión de la 0.9 sin clave = cierre ordenado", Resumen.Generar(vieja09, false).Contains("se detuvo de forma ordenada"));
     var errorSesion = CrearSesion("2026-12-20_100000", "Fin: 2026-12-20 10:01:00 [error] (disco)\n", ["CPU · CPU Total [%]"], i => ["5"], 30);
     Prueba("Informe: cierre [error]", Resumen.Generar(errorSesion, false).Contains("se cerró por un error"));
+    // 0.10.1: procesos contados una vez por muestra, disco más caliente, línea en blanco tras la lista, RAM física en sesiones 0.9.
+    var det = CrearSesion("2026-12-20_110000", "Fin: 2026-12-20 11:01:00 [ordenado] (x)\n",
+        ["RAM · Memory [%]", "RAM2 · Memory [%]", "Disk0 C: · Temperature [°C]", "Disk1 D: · Temperature [°C]"], i => ["80", "40", "55", "60"], 24);
+    File.WriteAllText(Path.Combine(det, "mapa_sensores.csv"),
+        "columna,hardware,identificador\n\"RAM · Memory [%]\",RAM,/vram/load/0\n\"RAM2 · Memory [%]\",RAM2,/ram/load/0\n");
+    var proc = new StringBuilder("hora,cpu_1 [%],cpu_2 [%],cpu_3 [%]\n");
+    for (int i = 0; i < 24; i++) proc.Append($"2026-12-20 11:00:{i:00},chrome.exe (1) 5.0%,chrome.exe (2) 4.0%,chrome.exe (3) 3.0%\n");
+    File.WriteAllText(Path.Combine(det, "procesos.csv"), proc.ToString());
+    File.AppendAllText(Path.Combine(det, "sesion.txt"), "");
+    File.WriteAllText(Path.Combine(det, "sesion.txt"), "Inicio: 2026-12-20 11:00:00\nHardware detectado:\n  CPU: X\nSensores registrados: 4\nFin: 2026-12-20 11:01:00 [ordenado] (x)\n");
+    var rd = Resumen.Generar(det, false);
+    Prueba("Informe: chrome.exe con 3 procesos cuenta 24 muestras, no 72", rd.Contains("| CPU | chrome.exe | 24 |"));
+    Prueba("Informe: la tabla final usa el disco más caliente (60)", rd.Contains("| 40 | 60 |"));
+    Prueba("Informe: línea en blanco tras la lista de hardware", rd.Contains("- CPU: X\n\nSensores registrados") || rd.Contains("- CPU: X\r\n\r\nSensores registrados"));
+    Prueba("Informe: en sesiones 0.9 la RAM es la física (RAM2, /ram/)", rd.Contains("| 40 | 60 |") && !rd.Contains("| 80 | 60 |"));
     Prueba("Informe: GenerarSiFalta escribe resumen.md una vez", Resumen.GenerarSiFalta(portatil, false) != null && Resumen.GenerarSiFalta(portatil, false) is null);
 }
 finally

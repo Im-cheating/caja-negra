@@ -5,7 +5,7 @@ Caja negra ("black box" in Spanish) is a free, open-source Windows service that 
 
 [**⬇ Download the latest release**](../../releases/latest) · Windows 10 1809+ / 11, x64 (tested on Windows 11 only) · MIT license · [Documentación en español](LEEME.md)
 
-> **English and Spanish.** The installer and the `resumen.md` report follow your Windows language; choose with `-Idioma en` or `-Idioma es`. CSV column names are the same in both languages (sensor names from LibreHardwareMonitor).
+> **English and Spanish.** The installer and the `resumen.md` report follow your Windows language; choose with `-Idioma en` or `-Idioma es`. CSV column names are the same in both languages (sensor names from LibreHardwareMonitor). Details recorded while the program ran in one language (event and alert texts) stay in that language in later reports.
 
 ## What it records
 

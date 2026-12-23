@@ -34,7 +34,7 @@ public static class Resumen
         ("GPU hotspot °C", [n => n.StartsWith("GPU") && n.Contains("Hot Spot") && n.EndsWith("[°C]")]),
         ("GPU %", [n => n.StartsWith("GPU") && n.Contains("GPU Core [%]"), n => n.StartsWith("GPU") && n.Contains("D3D 3D [%]")]),
         ("GPU W", [n => n.StartsWith("GPU") && n.EndsWith("[W]") && (n.Contains("Package") || n.Contains("GPU Power") || n.Contains("Total"))]),
-        ("RAM %", [n => n.StartsWith("RAM ·") && n.Contains("Memory") && n.EndsWith("[%]")]),
+        ("RAM %", [n => n.StartsWith("RAM") && n.Contains(" · ") && n.Contains("Memory") && n.EndsWith("[%]")]),
         ("Disk °C", [n => n.StartsWith("Disk") && n.EndsWith("[°C]")]),
         ("Battery %", [n => n.StartsWith("Battery") && n.Contains("Charge Level")]),
     ];
@@ -84,8 +84,15 @@ public static class Resumen
         // 1. Cabecera
         sb.AppendLine(L.T($"# Informe de la Caja negra: sesión {Path.GetFileName(carpeta)}", $"# Black box report: session {Path.GetFileName(carpeta)}"));
         sb.AppendLine();
+        bool enLista = false;
         foreach (var l in lineasSesion.Where(l => !l.StartsWith("Fin: ") && !l.StartsWith("Tiempo de lectura") && !l.StartsWith("  ") || l.StartsWith("  ") && !l.Contains(" ms de media")))
-            sb.AppendLine(l.StartsWith("  ") ? "- " + l.Trim() : TraducirLineaSesion(l) + "  ");
+        {
+            bool item = l.StartsWith("  ");
+            if (enLista && !item) sb.AppendLine(); // en Markdown, sin línea en blanco el texto se pega al último punto
+            enLista = item;
+            sb.AppendLine(item ? "- " + l.Trim() : TraducirLineaSesion(l) + "  ");
+        }
+        if (enLista) sb.AppendLine();
         if (inicio.HasValue && ultimaMuestra.HasValue)
             sb.AppendLine(L.T($"Última muestra: {ultimaMuestra.Value.ToString(FormatoHora, Inv)} (duración {Duracion(ultimaMuestra.Value - inicio.Value)})  ",
                 $"Last sample: {ultimaMuestra.Value.ToString(FormatoHora, Inv)} (duration {Duracion(ultimaMuestra.Value - inicio.Value)})  "));
@@ -142,7 +149,7 @@ public static class Resumen
         sb.AppendLine();
 
         // 7. Últimos minutos
-        var clave = IndicesClave(cabecera, stats);
+        var clave = IndicesClave(cabecera, stats, LeerMapa(carpeta));
         sb.AppendLine(L.T("## Últimos 2 minutos antes del final", "## Last 2 minutes before the end"));
         sb.AppendLine();
         sb.AppendLine(L.T("Últimos 30 s segundo a segundo; antes, cada 5 s.", "Last 30 s every second; before that, every 5 s."));
@@ -362,6 +369,8 @@ public static class Resumen
             if (cab is null) { cab = fila; iCpu = Array.IndexOf(cab, "cpu_1 [%]"); iGpu = Array.IndexOf(cab, "gpu_1 [%]"); continue; }
             if (horas.Contains(fila[0]))
                 top[fila[0]] = (iCpu > 0 && iCpu < fila.Length ? fila[iCpu] : "", iGpu > 0 && iGpu < fila.Length ? fila[iGpu] : "");
+            // Un programa con varios procesos (chrome.exe) puede ocupar varios puestos del top: cuenta una vez por muestra.
+            var vistos = new HashSet<(string, string)>();
             for (int c = 1; c < Math.Min(cab.Length, fila.Length); c++)
             {
                 if (string.IsNullOrEmpty(fila[c])) continue;
@@ -370,12 +379,12 @@ public static class Resumen
                 if (nombre is null) continue;
                 var k = (recurso, nombre);
                 var s = stats.GetValueOrDefault(k);
-                stats[k] = (s.Segundos + 1, Math.Max(s.Max, valor));
+                stats[k] = (s.Segundos + (vistos.Add(k) ? 1 : 0), Math.Max(s.Max, valor));
             }
         }
         if (stats.Count == 0) return (L.T("Sin datos de procesos.", "No process data."), top);
         var sb = new StringBuilder();
-        sb.AppendLine(L.T("| Recurso | Proceso | Segundos en el top | Pico |", "| Resource | Process | Seconds in top | Peak |"));
+        sb.AppendLine(L.T("| Recurso | Proceso | Muestras en el top | Pico |", "| Resource | Process | Samples in top | Peak |"));
         sb.AppendLine("| --- | --- | --- | --- |");
         foreach (var recurso in new[] { "CPU", "GPU", "RAM" })
         {
@@ -397,20 +406,54 @@ public static class Resumen
         return (nombre, double.TryParse(num, NumberStyles.Float, Inv, out var v) ? v : 0);
     }
 
-    private static List<(string Etiqueta, int Indice)> IndicesClave(string[] cabecera, List<Stat> stats)
+    /// <summary>Columna → identificador de LibreHardwareMonitor, de mapa_sensores.csv (vacío si no está).</summary>
+    private static Dictionary<string, string> LeerMapa(string carpeta)
+    {
+        var mapa = new Dictionary<string, string>();
+        try
+        {
+            foreach (var f in Csv.Leer(Path.Combine(carpeta, "mapa_sensores.csv")).Skip(1))
+                if (f.Length >= 3) mapa[f[0]] = f[2];
+        }
+        catch { }
+        return mapa;
+    }
+
+    private static List<(string Etiqueta, int[] Indices)> IndicesClave(string[] cabecera, List<Stat> stats, Dictionary<string, string> mapa)
     {
         // Con gráfica integrada y dedicada hay "GPU ·" y "GPU2 ·": la principal es la que más trabaja.
         var gpu = GpuPrincipal(cabecera, stats);
-        var lista = new List<(string, int)>();
+        bool Valida(string n) => gpu is null || !n.StartsWith("GPU", StringComparison.Ordinal) || n.StartsWith(gpu + " ·", StringComparison.Ordinal);
+        var lista = new List<(string, int[])>();
         foreach (var (etiqueta, opciones) in ColumnasClave)
         {
             foreach (var coincide in opciones)
             {
-                var i = Array.FindIndex(cabecera, n => coincide(n) && (gpu is null || !n.StartsWith("GPU", StringComparison.Ordinal) || n.StartsWith(gpu + " ·", StringComparison.Ordinal)));
-                if (i > 0) { lista.Add((etiqueta, i)); break; }
+                var todas = Enumerable.Range(1, Math.Max(0, cabecera.Length - 1)).Where(i => coincide(cabecera[i]) && Valida(cabecera[i])).ToArray();
+                if (todas.Length == 0) continue;
+                int[] elegidas = etiqueta switch
+                {
+                    // Discos: todas las columnas, y la tabla muestra la más caliente.
+                    "Disk °C" => todas,
+                    // RAM física: identificador /ram/ (en la 0.9 la virtual también se llamaba "RAM"; la física era "RAM2").
+                    "RAM %" => [todas.FirstOrDefault(i => mapa.TryGetValue(cabecera[i], out var id) && id.StartsWith("/ram/", StringComparison.Ordinal),
+                                todas.FirstOrDefault(i => cabecera[i].StartsWith("RAM ·", StringComparison.Ordinal), todas[0]))],
+                    _ => [todas[0]],
+                };
+                lista.Add((etiqueta, elegidas));
+                break;
             }
         }
         return lista;
+    }
+
+    /// <summary>El valor de una celda de la tabla: si hay varias columnas (discos), el máximo.</summary>
+    private static string Celda(string[] f, int[] indices)
+    {
+        if (indices.Length == 1) return f[indices[0]];
+        double? max = null;
+        foreach (var i in indices) if (Numero(f[i]) is double v && (max is null || v > max)) max = v;
+        return max is double m ? F(m) : "";
     }
 
     /// <summary>La gráfica principal: la de más consumo máximo (W); si ninguna da vatios, la de más carga.</summary>
@@ -432,7 +475,7 @@ public static class Resumen
             .First();
     }
 
-    private static string TablaClave(List<string[]> filas, List<(string Etiqueta, int Indice)> clave, Dictionary<string, (string Cpu, string Gpu)> top)
+    private static string TablaClave(List<string[]> filas, List<(string Etiqueta, int[] Indices)> clave, Dictionary<string, (string Cpu, string Gpu)> top)
     {
         if (filas.Count == 0) return L.T("Sin muestras en este tramo.", "No samples in this period.");
         var sb = new StringBuilder();
@@ -442,7 +485,7 @@ public static class Resumen
         {
             var t = top.GetValueOrDefault(f[0]);
             var hora = f[0].Length >= 19 ? f[0][11..] : f[0];
-            sb.AppendLine($"| {hora} | " + string.Join(" | ", clave.Select(c => f[c.Indice])) + $" | {t.Cpu} | {t.Gpu} |");
+            sb.AppendLine($"| {hora} | " + string.Join(" | ", clave.Select(c => Celda(f, c.Indices))) + $" | {t.Cpu} | {t.Gpu} |");
         }
         return sb.ToString().TrimEnd();
     }
