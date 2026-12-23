@@ -125,7 +125,7 @@ public static class Resumen
         sb.AppendLine();
 
         // 4. Momentos y alertas
-        var momentos = eventos.Where(e => e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso").ToList();
+        var momentos = eventos.Where(e => e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso" or "pausa" or "reanudacion").ToList();
         sb.AppendLine(L.T("## Momentos y alertas", "## Events and alerts"));
         sb.AppendLine();
         if (momentos.Count == 0) sb.AppendLine(L.T("Ningún evento relevante ni alerta durante la sesión.", "No relevant events or alerts during the session."));
@@ -189,7 +189,7 @@ public static class Resumen
     {
         var sospechosos = eventos.Where(e => e[1] == "arranque-sospechoso")
             .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: g.Count(), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
-        sb.AppendLine(L.T("## Programas sin firma o desde carpetas inusuales", "## Unsigned programs or programs from unusual folders"));
+        sb.AppendLine(L.T("## Programas sin firma digital válida", "## Programs without a valid digital signature"));
         sb.AppendLine();
         var vigilado = eventos.Any(e => e[1] == "sesion" && e[4] == VigilanteArranques.MarcaActiva);
         var sinVigilar = eventos.FirstOrDefault(e => e[1] == "sesion" && e[4].StartsWith("Vigilancia de arranques NO", StringComparison.Ordinal));
@@ -205,6 +205,26 @@ public static class Resumen
             foreach (var s in sospechosos) sb.AppendLine($"| {s.Nombre} | {s.Veces} | {s.Primero} | {Recortar(s.Detalle, 160)} |");
         }
         sb.AppendLine();
+
+        if (vigilado && sospechosos.Count > 0)
+        {
+            sb.AppendLine(L.T("Sin firma no quiere decir malicioso: muchos juegos, mods y herramientas pequeñas no la llevan. Fíjate en los que no reconozcas.",
+                "Unsigned does not mean malicious: many games, mods and small tools have no signature. Look at the ones you do not recognize."));
+            sb.AppendLine();
+        }
+
+        // Firmados, pero desde Temp, Descargas o Acceso público: no son sospechosos, pero conviene saberlo.
+        var inusuales = eventos.Where(e => e[1] == "arranque" && (e[4].Contains("carpeta inusual") || e[4].Contains("unusual folder")))
+            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Primero: g.First()[0], Detalle: g.First()[4])).ToList();
+        if (inusuales.Count > 0)
+        {
+            sb.AppendLine(L.T("### Programas firmados que arrancaron desde carpetas inusuales (Temp, Descargas…)", "### Signed programs started from unusual folders (Temp, Downloads…)"));
+            sb.AppendLine();
+            sb.AppendLine(L.T("| Programa | Primera vez | Detalle |", "| Program | First seen | Details |"));
+            sb.AppendLine("| --- | --- | --- |");
+            foreach (var d in inusuales) sb.AppendLine($"| {d.Nombre} | {d.Primero} | {Recortar(d.Detalle, 200)} |");
+            sb.AppendLine();
+        }
 
         var deducidos = eventos.Where(e => e[1] == "arranque-deducido")
             .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: Repeticiones(eventos, g.Key, "arranque-deducido", g.Count()), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
@@ -269,34 +289,52 @@ public static class Resumen
     {
         relevantes = [];
         if (!inicio.HasValue) return L.T("No se puede saber: falta sesion.txt.", "Cannot tell: sesion.txt is missing.");
+        var cierre = ClaveCierre(lineaFin);
 
-        // Cómo cerró la propia Caja negra: [ordenado], [hueco] (suspensión, hibernación, inicio rápido) o [rotacion].
-        // Las sesiones de versiones anteriores solo tienen "Fin: … (el servicio se detuvo de forma ordenada)".
-        string? cierre = null;
-        if (lineaFin != null)
-        {
-            var m = Regex.Match(lineaFin, @"\[(\w+)\]");
-            cierre = m.Success ? m.Groups[1].Value : "ordenado";
-        }
-
-        // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente: se busca desde el
-        // inicio de la sesión hasta 15 minutos después de que empezara la sesión siguiente (o hasta ahora).
+        // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente (ver VentanaHasta).
         var siguiente = SiguienteInicio(carpeta);
         var hasta = VentanaHasta(cierre, siguiente, DateTime.Now);
-        var todos = CatalogoEventos.Leer(inicio.Value, hasta);
-        static bool EsCierre(CatalogoEventos.Tipo t) =>
-            t.Proveedor.Contains("Kernel-Power") && t.Id is 41 or 42 or 107
-            || t.Proveedor.Contains("Kernel-General") && t.Id == 13
-            || t.Proveedor == "User32" && t.Id == 1074
-            || t.Proveedor == "EventLog" && t.Id is 6006 or 6008
-            || t.Id == 1001 && t.Proveedor.Contains("BugCheck")
-            || t.Proveedor == "volmgr" && t.Id is 161 or 162;
-        relevantes = todos.Where(e => EsCierre(e.Tipo) && (!ultima.HasValue || e.Hora >= ultima.Value.AddMinutes(-10))).ToList();
+        var todos = CatalogoEventos.Leer(inicio.Value, hasta, out bool leido);
+        // Para un hueco: las pruebas de suspensión están justo alrededor (al dormirse y al despertar).
+        var alrededor = cierre == "hueco" && ultima.HasValue && siguiente.HasValue
+            ? CatalogoEventos.Leer(ultima.Value.AddMinutes(-2), siguiente.Value.AddMinutes(3), out _) : [];
+        return Conclusion(cierre, ultima, siguiente, leido, todos, alrededor, lineaFin, out relevantes);
+    }
 
-        var bsod = relevantes.FirstOrDefault(e => e.Tipo.Id == 1001);
+    /// <summary>La clave de cierre de "Fin: … [clave] (motivo)". Sin clave (versiones anteriores a la 0.10) es "ordenado"; sin línea Fin, null.</summary>
+    internal static string? ClaveCierre(string? lineaFin)
+    {
+        if (lineaFin is null) return null;
+        var m = Regex.Match(lineaFin, @"\[(\w+)\]");
+        return m.Success ? m.Groups[1].Value : "ordenado";
+    }
+
+    private static bool Es(CatalogoEventos.Tipo t, string proveedor, params int[] ids) =>
+        t.Proveedor.Contains(proveedor, StringComparison.OrdinalIgnoreCase) && ids.Contains(t.Id);
+
+    /// <summary>
+    /// Decide cómo terminó la sesión. Es pura (recibe los eventos ya leídos) para poder probarla.
+    /// Nunca afirma una suspensión sin pruebas: un hueco sin eventos de suspensión puede ser un cuelgue.
+    /// </summary>
+    internal static string Conclusion(string? cierre, DateTime? ultima, DateTime? siguiente, bool registroLeido,
+        List<(DateTime Hora, CatalogoEventos.Tipo Tipo, string Detalle)> todos,
+        List<(DateTime Hora, CatalogoEventos.Tipo Tipo, string Detalle)> alrededor,
+        string? lineaFin,
+        out List<(DateTime Hora, CatalogoEventos.Tipo Tipo, string Detalle)> relevantes)
+    {
+        static bool EsCierre(CatalogoEventos.Tipo t) =>
+            Es(t, "Kernel-Power", 41, 42, 107) || Es(t, "Kernel-General", 12, 13) || Es(t, "Kernel-Boot", 27)
+            || Es(t, "Power-Troubleshooter", 1) || t.Proveedor == "User32" && t.Id == 1074
+            || t.Proveedor == "EventLog" && t.Id is 6006 or 6008
+            || Es(t, "BugCheck", 1001) || t.Proveedor == "volmgr" && t.Id is 161 or 162;
+        relevantes = todos.Concat(alrededor).Where(e => EsCierre(e.Tipo) && (!ultima.HasValue || e.Hora >= ultima.Value.AddMinutes(-10)))
+            .DistinctBy(e => (e.Hora, e.Tipo.Id, e.Tipo.Proveedor)).OrderBy(e => e.Hora).ToList();
+        var rel = relevantes;
+
+        var bsod = rel.FirstOrDefault(e => Es(e.Tipo, "BugCheck", 1001));
         if (bsod.Tipo != null) return L.T($"**Pantallazo azul.** {Recortar(bsod.Detalle, 300)}", $"**Blue screen (BSOD).** {Recortar(bsod.Detalle, 300)}");
 
-        var kp41 = relevantes.FirstOrDefault(e => e.Tipo.Id == 41);
+        var kp41 = rel.FirstOrDefault(e => Es(e.Tipo, "Kernel-Power", 41));
         if (kp41.Tipo != null)
         {
             var bug = Regex.Match(kp41.Detalle, @"BugcheckCode=0x([0-9A-Fa-f]+)");
@@ -310,13 +348,26 @@ public static class Resumen
             return L.T("**Apagado inesperado**: corte de energía, la fuente se apagó o el PC se colgó del todo. Windows no pudo cerrarse bien ni dejar un pantallazo azul.",
                 "**Unexpected shutdown**: power loss, the PSU shut off or the PC froze completely. Windows could not shut down cleanly or record a blue screen.");
         }
-        if (relevantes.Any(e => e.Tipo.Id == 6008))
+        if (rel.Any(e => e.Tipo.Proveedor == "EventLog" && e.Tipo.Id == 6008))
             return L.T("**Apagado inesperado**: Windows no pudo cerrarse bien.", "**Unexpected shutdown**: Windows could not shut down cleanly.");
 
         if (cierre == "hueco")
-            return L.T("**El PC se suspendió, hibernó o se apagó con el \"inicio rápido\" de Windows.** La grabación siguió en la sesión siguiente.",
-                "**The PC went to sleep, hibernated or was shut down with Windows Fast Startup.** Recording continued in the next session.");
-        var pedido = relevantes.LastOrDefault(e => e.Tipo.Id == 1074);
+        {
+            var segundos = ultima.HasValue && siguiente.HasValue ? (siguiente.Value - ultima.Value).TotalSeconds : 0;
+            var hueco = segundos > 0 ? Duracion(TimeSpan.FromSeconds(segundos)) : "?";
+            bool inicioRapido = alrededor.Any(e => Es(e.Tipo, "Kernel-Boot", 27) && e.Detalle.StartsWith("BootType=1", StringComparison.Ordinal));
+            bool hibernacion = alrededor.Any(e => Es(e.Tipo, "Kernel-Boot", 27) && e.Detalle.StartsWith("BootType=2", StringComparison.Ordinal));
+            bool suspension = alrededor.Any(e => Es(e.Tipo, "Kernel-Power", 42, 107) || Es(e.Tipo, "Power-Troubleshooter", 1));
+            if (inicioRapido)
+                return L.T($"**Apagado con el \"inicio rápido\" de Windows** ({hueco} apagado). La grabación siguió al volver a encenderlo.",
+                    $"**Shut down with Windows Fast Startup** (off for {hueco}). Recording continued when it was turned on again.");
+            if (hibernacion || suspension)
+                return L.T($"**El PC se {(hibernacion ? "hibernó" : "suspendió")}** durante {hueco}. La grabación siguió al despertar.",
+                    $"**The PC {(hibernacion ? "hibernated" : "went to sleep")}** for {hueco}. Recording continued when it woke up.");
+            return L.T($"**Hubo {hueco} sin muestras y Windows no anotó ninguna suspensión**: el PC o la Caja negra pudo quedarse colgado y recuperarse. Revisa los últimos minutos y los eventos de abajo.",
+                $"**There were {hueco} without samples and Windows logged no sleep**: the PC or Caja negra may have frozen and recovered. Check the last minutes and the events below.");
+        }
+        var pedido = rel.LastOrDefault(e => e.Tipo.Proveedor == "User32" && e.Tipo.Id == 1074);
         if (pedido.Tipo != null) return L.T($"**Apagado o reinicio normal**, solicitado así: {Recortar(pedido.Detalle, 300)}",
             $"**Normal shutdown or restart**, requested like this: {Recortar(pedido.Detalle, 300)}");
         if (cierre == "rotacion")
@@ -325,8 +376,15 @@ public static class Resumen
         if (cierre == "error")
             return L.T($"**La Caja negra se cerró por un error** y Windows la reinició. {Recortar(lineaFin ?? "", 300)}",
                 $"**Caja negra stopped because of an error** and Windows restarted it. {Recortar(lineaFin ?? "", 300)}");
-        if (cierre == "ordenado") return L.T("**El servicio se detuvo de forma ordenada** (apagado normal o detenido a mano).",
+        if (cierre is not null) return L.T("**El servicio se detuvo de forma ordenada** (apagado normal o detenido a mano).",
             "**The service stopped cleanly** (normal shutdown or stopped manually).");
+
+        // Sin "Fin" y sin eventos de apagado: si se pudo leer el registro y Windows no arrancó entre la última muestra
+        // y la sesión siguiente, lo que se cerró de golpe fue la Caja negra, no el PC.
+        if (registroLeido && ultima.HasValue && siguiente.HasValue
+            && !todos.Any(e => (Es(e.Tipo, "Kernel-General", 12) || Es(e.Tipo, "Kernel-Boot", 27)) && e.Hora >= ultima.Value && e.Hora <= siguiente.Value.AddMinutes(1)))
+            return L.T("**La Caja negra se cerró de golpe, pero el PC siguió encendido** (Windows no se reinició). Windows la volvió a abrir; mira los eventos de abajo por si se cerró por falta de memoria.",
+                "**Caja negra was closed abruptly, but the PC stayed on** (Windows did not restart). Windows started it again; check the events below in case it ran out of memory.");
         return L.T("**No se pudo determinar.** No hay eventos de cierre de Windows ni cierre ordenado del servicio; puede que Windows no haya registrado el apagado o que falten permisos para leer el registro.",
             "**Could not be determined.** There are no Windows shutdown events and the service did not stop cleanly; Windows may not have logged the shutdown, or there is no permission to read the event log.");
     }
@@ -536,7 +594,9 @@ public static class Resumen
         "evento" => "Windows",
         "alerta" => L.T("ALERTA", "ALERT"),
         "alerta-fin" => L.T("fin de alerta", "alert ended"),
-        "arranque-sospechoso" => L.T("ARRANQUE SOSPECHOSO", "SUSPICIOUS START"),
+        "arranque-sospechoso" => L.T("SIN FIRMA", "UNSIGNED"),
+        "pausa" => L.T("GRABACIÓN EN PAUSA", "RECORDING PAUSED"),
+        "reanudacion" => L.T("grabación reanudada", "recording resumed"),
         _ => tipo,
     };
 

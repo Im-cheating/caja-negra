@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Management;
 
@@ -6,8 +6,8 @@ namespace CajaNegra;
 
 /// <summary>
 /// Anota los programas que arrancan: ruta, proceso padre y firma digital.
-/// Para no llenar el archivo, cada ejecutable se anota una sola vez por sesión; los que no tienen firma
-/// o arrancan desde carpetas raras se vuelven a anotar cada 10 minutos si se repiten. Los que se cierran
+/// Para no llenar el archivo, cada ejecutable se anota una sola vez por sesión (con el recuento al cerrarla);
+/// los que no tienen firma válida se marcan como sospechosos y se vuelven a anotar cada 10 minutos si se repiten. Los que se cierran
 /// antes de poder leerlos se anotan como "arranque-sin-datos", agrupados cada 30 minutos.
 /// </summary>
 public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArranques> log) : IDisposable
@@ -83,9 +83,12 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
                 return;
             }
 
-            var firma = Firma.Verificar(ruta);
-            bool rara = Firma.EsRutaSospechosa(ruta);
-            bool sospechoso = !firma.Firmado || rara;
+            // La propia Caja negra no lleva firma: se reconoce por su ruta exacta y no se marca.
+            bool propia = Firma.EsteProgramaRuta is string yo && string.Equals(ruta, yo, StringComparison.OrdinalIgnoreCase);
+            var firma = propia ? new Firma.Resultado(true, L.T("Caja negra (este programa)", "Caja negra (this program)")) : Firma.Verificar(ruta);
+            bool rara = !propia && Firma.EsRutaSospechosa(ruta, firma.Firmado);
+            // Sospechoso = sin firma válida. Con firma válida, una carpeta inusual (Temp, Descargas) solo se anota.
+            bool sospechoso = !firma.Firmado;
             var clave = (deducida ? "deducida:" : "") + ruta;
             var tipo = sospechoso ? "arranque-sospechoso" : deducida ? "arranque-deducido" : "arranque";
             _cuenta.AddOrUpdate(clave, (nombre, tipo, 1, hora, hora), (_, c) => (c.Nombre, c.Tipo, c.Veces + 1, c.Primera, hora));

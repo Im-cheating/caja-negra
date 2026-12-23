@@ -1,4 +1,4 @@
-using System.Diagnostics.Eventing.Reader;
+﻿using System.Diagnostics.Eventing.Reader;
 
 namespace CajaNegra;
 
@@ -22,6 +22,7 @@ public static class CatalogoEventos
         new("System", "Microsoft-Windows-Kernel-Power", 42, "Entrando en suspensión", "Entering sleep"),
         new("System", "Microsoft-Windows-Kernel-Power", 107, "Reanudación desde suspensión", "Resumed from sleep"),
         new("System", "Microsoft-Windows-Power-Troubleshooter", 1, "Salió de suspensión", "Woke from sleep"),
+        new("System", "Microsoft-Windows-Kernel-Boot", 27, "Tipo de arranque", "Boot type"),
         new("System", "Microsoft-Windows-WER-SystemErrorReporting|BugCheck", 1001, "Pantallazo azul", "Blue screen (BSOD)"),
         new("System", "Microsoft-Windows-WHEA-Logger", 1, "Error de hardware (WHEA)", "Hardware error (WHEA)"),
         new("System", "Microsoft-Windows-WHEA-Logger", 17, "Error de hardware corregido (WHEA)", "Corrected hardware error (WHEA)"),
@@ -47,6 +48,8 @@ public static class CatalogoEventos
         new("System", "Microsoft-Windows-Resource-Exhaustion-Detector", 2004, "Memoria casi agotada", "Low virtual memory"),
         new("Application", "Application Error", 1000, "Programa se cerró con error", "Program crashed"),
         new("Application", "Application Hang", 1002, "Programa colgado", "Program hung"),
+        new("Application", ".NET Runtime", 1025, "Programa .NET cerrado por un error", ".NET program crashed"),
+        new("Application", ".NET Runtime", 1026, "Programa .NET cerrado por un error no controlado", ".NET program crashed (unhandled exception)"),
     ];
 
     public static Tipo? Buscar(string registro, string? proveedor, int id) =>
@@ -75,6 +78,14 @@ public static class CatalogoEventos
             var boton = ConvertirNumero(d.GetValueOrDefault("PowerButtonTimestamp"));
             var dormido = d.GetValueOrDefault("SleepInProgress");
             return $"BugcheckCode=0x{bug:X}; PowerButtonTimestamp={boton}; SleepInProgress={dormido ?? "?"}";
+        }
+        // Kernel-Boot 27: BootType 0 = arranque en frío, 1 = "inicio rápido" (híbrido), 2 = vuelta de hibernación.
+        if (r.Id == 27 && string.Equals(r.ProviderName, "Microsoft-Windows-Kernel-Boot", StringComparison.OrdinalIgnoreCase))
+        {
+            var tipo = ConvertirNumero(Datos(r).GetValueOrDefault("BootType"));
+            return $"BootType={tipo} ("
+                + (tipo switch { 0 => L.T("arranque en frío", "cold boot"), 1 => L.T("inicio rápido", "Fast Startup"), 2 => L.T("vuelta de hibernación", "resume from hibernation"), _ => "?" })
+                + ")";
         }
         try
         {
@@ -109,8 +120,12 @@ public static class CatalogoEventos
             : (ulong.TryParse(s, out var v) ? v : 0);
 
     /// <summary>Lee los eventos ya guardados entre dos instantes (para saber cómo terminó una sesión).</summary>
-    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal)
+    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal) => Leer(desdeLocal, hastaLocal, out _);
+
+    /// <param name="leido">true si se pudo leer el registro System (aunque no haya eventos).</param>
+    public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal, out bool leido)
     {
+        leido = false;
         var lista = new List<(DateTime, Tipo, string)>();
         foreach (var registro in new[] { "System", "Application" })
         {
@@ -119,6 +134,7 @@ public static class CatalogoEventos
                 var consulta = new EventLogQuery(registro, PathType.LogName,
                     Consulta(registro, desdeLocal.ToUniversalTime(), hastaLocal.ToUniversalTime()));
                 using var lector = new EventLogReader(consulta);
+                if (registro == "System") leido = true;
                 for (var r = lector.ReadEvent(); r != null; r = lector.ReadEvent())
                 {
                     using (r)

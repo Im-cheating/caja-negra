@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Microsoft.Extensions.Options;
 
 namespace CajaNegra;
@@ -43,6 +43,9 @@ public sealed class Alertas(Bitacora bitacora, IOptions<Opciones> opciones)
             {
                 bool hotspot = n.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase);
                 bool memoria = n.Contains("Memory", StringComparison.OrdinalIgnoreCase);
+                bool nucleo = n.Contains("GPU Core", StringComparison.OrdinalIgnoreCase);
+                // Otras temperaturas de la gráfica (reguladores "GPU VR…", SoC, PCB) no tienen un límite común: no alertan.
+                if (!hotspot && !memoria && !nucleo) continue;
                 var lim = memoria ? Limite(_u.GpuMemoriaC, "gpu-mem", col.Hardware)
                     : hotspot ? Limite(_u.GpuHotspotC, "gpu-hot", col.Hardware)
                     : Limite(_u.GpuTemperaturaC, "gpu", col.Hardware);
@@ -69,6 +72,7 @@ public sealed class Alertas(Bitacora bitacora, IOptions<Opciones> opciones)
                 var ruta = Firma.RutaDeProceso(p.Pid);
                 // Sin ruta no se puede comprobar la firma: no es lo mismo que "sin firma", y no se alerta.
                 if (ruta is null) continue;
+                if (Firma.EsteProgramaRuta is string yo && string.Equals(ruta, yo, StringComparison.OrdinalIgnoreCase)) continue;
                 var firma = Firma.Verificar(ruta);
                 if (firma.Firmado) continue;
                 Comprobar(activas, hora, $"sinfirma-{recurso}:{p.Pid}", true, p.Valor, _u.ProcesoSinFirmaSegundos,

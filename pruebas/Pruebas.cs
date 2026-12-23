@@ -75,7 +75,8 @@ try
         i => ["20", "60", "70", "90", "80", "50"], 120);
     L.Elegir("en");
     var en = Resumen.Generar(portatil, false);
-    Prueba("Informe en inglés", en.Contains("## How it ended") && en.Contains("went to sleep"));
+    // Sin eventos de Windows (aquí no hay registro), un hueco no se da por suspensión.
+    Prueba("Informe en inglés; hueco sin pruebas no se llama suspensión", en.Contains("## How it ended") && en.Contains("logged no sleep") && !en.Contains("went to sleep"));
     Prueba("Informe: con dos gráficas usa la dedicada (la que da vatios)", en.Contains("| GPU W |") && !en.Contains("| 60 | 80 |"));
     L.Elegir("es");
     var es = Resumen.Generar(portatil, false);
@@ -99,6 +100,37 @@ try
     Prueba("Informe: la tabla final usa el disco más caliente (60)", rd.Contains("| 40 | 60 |"));
     Prueba("Informe: línea en blanco tras la lista de hardware", rd.Contains("- CPU: X\n\nSensores registrados") || rd.Contains("- CPU: X\r\n\r\nSensores registrados"));
     Prueba("Informe: en sesiones 0.9 la RAM es la física (RAM2, /ram/)", rd.Contains("| 40 | 60 |") && !rd.Contains("| 80 | 60 |"));
+    // ---- 5. Cómo terminó, con eventos simulados ----
+    CatalogoEventos.Tipo T(string prov, int id) => CatalogoEventos.Todos.First(t => t.Proveedor.Contains(prov) && t.Id == id);
+    var u = new DateTime(2026, 12, 23, 9, 0, 0);       // última muestra
+    var sg = u.AddMinutes(30);                           // inicio de la sesión siguiente
+    List<(DateTime, CatalogoEventos.Tipo, string)> Ev(params (DateTime, CatalogoEventos.Tipo, string)[] e) => e.ToList();
+    string C(string? cierre, List<(DateTime, CatalogoEventos.Tipo, string)> todos, List<(DateTime, CatalogoEventos.Tipo, string)>? alrededor = null, bool leido = true)
+        => Resumen.Conclusion(cierre, u, sg, leido, todos, alrededor ?? [], null, out _);
+    L.Elegir("es");
+    Prueba("Cierre: hueco con 42/107 = suspensión", C("hueco", [], Ev((u.AddSeconds(2), T("Kernel-Power", 42), ""), (sg, T("Kernel-Power", 107), ""))).Contains("se suspendió"));
+    Prueba("Cierre: hueco con BootType=2 = hibernación", C("hueco", [], Ev((sg, T("Kernel-Boot", 27), "BootType=2 (x)"))).Contains("se hibernó"));
+    Prueba("Cierre: hueco con BootType=1 = inicio rápido", C("hueco", [], Ev((sg, T("Kernel-Boot", 27), "BootType=1 (x)"))).Contains("inicio rápido"));
+    Prueba("Cierre: hueco sin pruebas = posible cuelgue", C("hueco", []).Contains("pudo quedarse colgado"));
+    Prueba("Cierre: 1001 = pantallazo azul", C(null, Ev((sg.AddMinutes(2), T("BugCheck", 1001), "0x0000009f"))).Contains("Pantallazo azul"));
+    Prueba("Cierre: 41 con BugcheckCode = pantallazo con código", C(null, Ev((sg, T("Kernel-Power", 41), "BugcheckCode=0x9F; PowerButtonTimestamp=0"))).Contains("0x9F"));
+    Prueba("Cierre: 41 con botón = apagado forzado", C(null, Ev((sg, T("Kernel-Power", 41), "BugcheckCode=0x0; PowerButtonTimestamp=133"))).Contains("botón de encendido"));
+    Prueba("Cierre: 41 sin datos = apagado inesperado", C(null, Ev((sg, T("Kernel-Power", 41), "BugcheckCode=0x0; PowerButtonTimestamp=0"))).Contains("Apagado inesperado"));
+    Prueba("Cierre: sin Fin, sin arranque de Windows = la Caja negra se cerró, el PC siguió", C(null, []).Contains("el PC siguió encendido"));
+    Prueba("Cierre: sin Fin, con arranque (12) y sin más = no se pudo determinar", C(null, Ev((sg.AddSeconds(-40), T("Kernel-General", 12), ""))).Contains("No se pudo determinar"));
+    Prueba("Cierre: sin Fin y sin poder leer el registro = no se pudo determinar", C(null, [], leido: false).Contains("No se pudo determinar"));
+    Prueba("Cierre: ordenado con 1074 = apagado normal", C("ordenado", Ev((u, T("User32", 1074), "reinicio"))).Contains("Apagado o reinicio normal"));
+    Prueba("Cierre: clave de una línea 0.9 = ordenado", Resumen.ClaveCierre("Fin: 2026-12-20 09:01:00 (el servicio se detuvo)") == "ordenado" && Resumen.ClaveCierre(null) is null);
+
+    // ---- 6. Firmas: carpeta de Windows estricta ----
+    Prueba("Firma: C:\\Windows\\System32 es carpeta protegida", Firma.EnCarpetaWindowsProtegida(@"C:\Windows\System32\cmd.exe", @"C:\Windows"));
+    Prueba("Firma: C:\\Windows\\Temp no", !Firma.EnCarpetaWindowsProtegida(@"C:\Windows\Temp\x.exe", @"C:\Windows"));
+    Prueba("Firma: C:\\WindowsX no", !Firma.EnCarpetaWindowsProtegida(@"C:\WindowsX\x.exe", @"C:\Windows"));
+    Prueba("Firma: System32\\Tasks no", !Firma.EnCarpetaWindowsProtegida(@"C:\Windows\System32\Tasks\x.exe", @"C:\Windows"));
+    Prueba("Carpeta inusual: AppData firmado no", !Firma.EsRutaSospechosa(@"C:\Users\a\AppData\Local\GitHubDesktop\GitHubDesktop.exe", firmado: true));
+    Prueba("Carpeta inusual: AppData sin firma sí", Firma.EsRutaSospechosa(@"C:\Users\a\AppData\Local\x\x.exe", firmado: false));
+    Prueba("Carpeta inusual: Temp firmado sí (se anota, no se marca)", Firma.EsRutaSospechosa(@"C:\Users\a\AppData\Local\Temp\x.exe", firmado: true));
+
     Prueba("Informe: GenerarSiFalta escribe resumen.md una vez", Resumen.GenerarSiFalta(portatil, false) != null && Resumen.GenerarSiFalta(portatil, false) is null);
 }
 finally

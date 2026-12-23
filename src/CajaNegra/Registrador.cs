@@ -49,10 +49,11 @@ public sealed class Registrador(
         try
         {
             sensores.Abrir();
+            procesos.Medir(); // primera lectura: solo fija la referencia para calcular porcentajes
+            // Primero la sesión ("Inicio de la sesión"), luego los vigilantes, que anotan en ella.
+            AbrirArchivosSesion(primera: true);
             eventos.Iniciar();
             if (op.RegistrarArranques) arranques.Iniciar();
-            procesos.Medir(); // primera lectura: solo fija la referencia para calcular porcentajes
-            AbrirArchivosSesion(primera: true);
             _inicioSesionMs = Reloj();
 
             using var reloj = new PeriodicTimer(TimeSpan.FromMilliseconds(Math.Max(250, op.IntervaloMs)));
@@ -101,7 +102,7 @@ public sealed class Registrador(
                     if (falta != sinEspacio)
                     {
                         sinEspacio = falta;
-                        bitacora.Anotar(ahora, "sesion", "CajaNegra", "", falta
+                        bitacora.Anotar(ahora, falta ? "pausa" : "reanudacion", "CajaNegra", "", falta
                             ? L.T($"Grabación en pausa: queda menos de {op.MinLibreMB} MB libres", $"Recording paused: less than {op.MinLibreMB} MB free")
                             : L.T("Grabación reanudada: vuelve a haber espacio", "Recording resumed: free space is back"));
                     }
@@ -265,24 +266,36 @@ public sealed class Registrador(
         File.AppendAllText(sesion.Ruta("sesion.txt"),
             $"Registro en marcha: {DateTime.Now.ToString(FormatoHora, Inv)}\n");
 
-        // El resumen de la sesión anterior (la del apagado previo) se genera al arrancar.
+        // Al arrancar: resumen de las últimas sesiones que no lo tengan (la del apagado previo y alguna que se
+        // quedara sin él porque el servicio se paró antes de hacerlo).
         if (primera && op.GenerarResumen)
         {
-            var anterior = Sesion.Sesiones(op.CarpetaSalida)
+            var pendientes = Sesion.Sesiones(op.CarpetaSalida)
                 .Where(d => !string.Equals(Path.GetFullPath(d), Path.GetFullPath(sesion.Carpeta), StringComparison.OrdinalIgnoreCase))
-                .LastOrDefault();
-            if (anterior != null) GenerarResumenEnSegundoPlano(anterior);
+                .TakeLast(3)
+                .Where(d => !File.Exists(Path.Combine(d, "resumen.md")))
+                .ToList();
+            foreach (var d in pendientes) GenerarResumenEnSegundoPlano(d);
         }
     }
+
+    /// <summary>
+    /// Si la sesión no llegó a cerrarse (apagón, cuelgue, pantallazo azul), Windows anota los eventos que lo explican
+    /// al volver a arrancar, y el del pantallazo azul (1001) puede tardar unos minutos: se espera antes de resumirla.
+    /// </summary>
+    internal static readonly TimeSpan EsperaSesionSinCerrar = TimeSpan.FromMinutes(5);
 
     private void GenerarResumenEnSegundoPlano(string carpeta)
     {
         var op = opciones.Value;
         if (!op.GenerarResumen) return;
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
+                bool cerrada = false;
+                try { cerrada = File.ReadLines(Path.Combine(carpeta, "sesion.txt")).Any(l => l.StartsWith("Fin: ", StringComparison.Ordinal)); } catch { }
+                if (!cerrada) await Task.Delay(EsperaSesionSinCerrar);
                 var ruta = Resumen.GenerarSiFalta(carpeta, op.AnonimizarResumen);
                 if (ruta != null) log.LogInformation(L.T("Resumen de la sesión anterior: {Ruta}", "Summary of the previous session: {Ruta}"), ruta);
             }
