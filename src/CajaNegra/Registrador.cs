@@ -80,8 +80,8 @@ public sealed class Registrador(
                         // Hueco largo: el PC estuvo suspendido o hibernado (también el "apagado" con inicio rápido).
                         var segundos = (ahoraMs - ultimaMs) / 1000.0;
                         Rotar(ultimaHora, "hueco", L.T(
-                            $"sin muestras durante {segundos.ToString("0", Inv)} s: suspensión, hibernación o apagado con inicio rápido",
-                            $"no samples for {segundos.ToString("0", Inv)} s: sleep, hibernation or shutdown with Fast Startup"), ahoraMs);
+                            $"sin muestras durante {segundos.ToString("0", Inv)} s",
+                            $"no samples for {segundos.ToString("0", Inv)} s"), ahoraMs);
                         ultimaMs = ahoraMs; ultimaHora = ahora;
                         continue;
                     case Planificador.Paso.Rotar:
@@ -202,6 +202,7 @@ public sealed class Registrador(
         {
             sesion.Nueva();
             bitacora.Reabrir();
+            try { sensores.ReintentarFallidos(); } catch (Exception e) { log.LogWarning(e, "ReintentarFallidos"); }
             AbrirArchivosSesion(primera: false);
             _inicioSesionMs = ahoraMs;
             if (_sinSesion) log.LogInformation(L.T("Sesión nueva abierta: {Carpeta}", "New session opened: {Carpeta}"), sesion.Carpeta);
@@ -326,6 +327,8 @@ public sealed class Registrador(
         lineas.Add(!sensores.HayPawnIO ? "PawnIO: no"
             : sensores.TieneTemperaturaCpu ? "PawnIO: sí"
             : "PawnIO: sí, sin lecturas");
+        // Clave fija "No se pudo leer: " (el resumen la traduce); el motivo ya va sin rutas de dispositivo.
+        foreach (var (nombre, motivo) in sensores.Fallidos) lineas.Add($"No se pudo leer: {nombre} ({motivo})");
         File.WriteAllText(sesion.Ruta("sesion.txt"), string.Join('\n', lineas) + "\n");
     }
 

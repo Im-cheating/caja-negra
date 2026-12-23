@@ -131,6 +131,22 @@ try
     Prueba("Carpeta inusual: AppData sin firma sí", Firma.EsRutaSospechosa(@"C:\Users\a\AppData\Local\x\x.exe", firmado: false));
     Prueba("Carpeta inusual: Temp firmado sí (se anota, no se marca)", Firma.EsRutaSospechosa(@"C:\Users\a\AppData\Local\Temp\x.exe", firmado: true));
 
+    // ---- 7. Grupos de sensores: uno que falla no impide los demás ----
+    var activados = new List<string>();
+    int intentosPsu = 0, esperas = 0;
+    var fallidos = Grupos.Activar(new Grupos.Grupo[]
+    {
+        new("CPU", () => activados.Add("CPU")),
+        new("PSU", () => { intentosPsu++; throw new InvalidOperationException(@"Error communicating with the PSU controller at \\?\hid#vid_1b1c&pid_1c1e#7&abc&0&0000#{4d1e55b2}: Can't read vendor string"); }, Intentos: 3),
+        new("GPU", () => activados.Add("GPU")),
+    }, _ => esperas++);
+    Prueba("Grupos: la fuente que falla no impide la CPU ni la gráfica", activados.SequenceEqual(["CPU", "GPU"]) && fallidos.Count == 1 && fallidos[0].Nombre == "PSU");
+    Prueba("Grupos: la fuente se intenta 3 veces con 2 esperas", intentosPsu == 3 && esperas == 2);
+    Prueba("Grupos: el motivo no lleva la ruta del dispositivo", !fallidos[0].Motivo.Contains("vid_1b1c") && fallidos[0].Motivo.Contains("<dispositivo>") && fallidos[0].Motivo.Contains("vendor string"));
+    int segundaVez = 0;
+    var recupera = Grupos.Activar(new Grupos.Grupo[] { new("PSU", () => { if (++segundaVez < 2) throw new Exception("ocupada"); }, Intentos: 3) }, _ => { });
+    Prueba("Grupos: si al segundo intento responde, no cuenta como fallo", recupera.Count == 0);
+
     Prueba("Informe: GenerarSiFalta escribe resumen.md una vez", Resumen.GenerarSiFalta(portatil, false) != null && Resumen.GenerarSiFalta(portatil, false) is null);
 }
 finally

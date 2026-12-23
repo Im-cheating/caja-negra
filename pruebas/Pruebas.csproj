@@ -10,7 +10,7 @@
     <NoWarn>CA1416</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/CajaNegra/Resumen.cs;../src/CajaNegra/Csv.cs;../src/CajaNegra/CatalogoEventos.cs;../src/CajaNegra/VigilanteArranques.cs;../src/CajaNegra/Bitacora.cs;../src/CajaNegra/Firma.cs;../src/CajaNegra/EscritorCsv.cs;../src/CajaNegra/Sesion.cs;../src/CajaNegra/Opciones.cs;../src/CajaNegra/Idioma.cs;../src/CajaNegra/Planificador.cs" />
+    <Compile Include="../src/CajaNegra/Resumen.cs;../src/CajaNegra/Csv.cs;../src/CajaNegra/CatalogoEventos.cs;../src/CajaNegra/VigilanteArranques.cs;../src/CajaNegra/Bitacora.cs;../src/CajaNegra/Firma.cs;../src/CajaNegra/EscritorCsv.cs;../src/CajaNegra/Sesion.cs;../src/CajaNegra/Opciones.cs;../src/CajaNegra/Idioma.cs;../src/CajaNegra/Planificador.cs;../src/CajaNegra/Grupos.cs" />
     <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.2" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.1" />
     <PackageReference Include="System.Management" Version="10.0.2" />

@@ -276,6 +276,7 @@ public static class Resumen
             ("Hardware detectado:", "Detected hardware:"),
             ("Sensores registrados: ", "Sensors logged: "),
             ("Registro en marcha: ", "Recording since: "),
+            ("No se pudo leer: ", "Could not read: "),
         ];
         if (l == "PawnIO: no" || l.StartsWith("PawnIO: no instalado")) return "PawnIO: not installed (no CPU temperature, power or voltage, no motherboard sensors)";
         if (l == "PawnIO: sí" || l.StartsWith("PawnIO: instalado")) return "PawnIO: installed";

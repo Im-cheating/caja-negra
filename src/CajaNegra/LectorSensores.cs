@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using LibreHardwareMonitor.Hardware;
 using Microsoft.Extensions.Options;
 
@@ -41,27 +41,44 @@ public sealed class LectorSensores : IDisposable
     {
         _log = log;
         _todo = string.Equals(opciones.Value.ModoSensores, "todo", StringComparison.OrdinalIgnoreCase);
-        _equipo = new Computer
+        // Todo desactivado al abrir: cada grupo se activa después por separado (ver Abrir).
+        // Los discos se leen con LectorDiscos: el módulo de LibreHardwareMonitor abre el disco en bruto
+        // con permiso de escritura y Defender (acceso controlado a carpetas) lo bloquea.
+        _equipo = new Computer();
+    }
+
+    /// <summary>Grupos que no se pudieron leer, con el motivo (se anotan en sesion.txt y se reintentan en cada sesión nueva).</summary>
+    public IReadOnlyList<(string Nombre, string Motivo)> Fallidos { get; private set; } = [];
+
+    private bool _abierto;
+
+    private IEnumerable<Grupos.Grupo> GruposPendientes(IEnumerable<string>? solo = null)
+    {
+        // En LibreHardwareMonitor, activar un grupo con el equipo ya abierto lo añade; si su constructor lanza,
+        // el grupo queda desactivado. El orden importa: la gráfica Intel necesita la CPU ya añadida.
+        var todos = new List<Grupos.Grupo>
         {
-            IsCpuEnabled = true,
-            IsGpuEnabled = true,
-            IsMemoryEnabled = true,
-            // Los discos se leen con LectorDiscos: el módulo de LibreHardwareMonitor abre el disco en bruto
-            // con permiso de escritura y Defender (acceso controlado a carpetas) lo bloquea.
-            IsStorageEnabled = false,
-            IsMotherboardEnabled = HayPawnIO, // el chip de la placa y su controlador embebido necesitan PawnIO
-            IsControllerEnabled = false,
-            IsNetworkEnabled = false,
-            IsPsuEnabled = true,
-            IsBatteryEnabled = true,
+            new("CPU", () => _equipo.IsCpuEnabled = true),
+            new("RAM", () => _equipo.IsMemoryEnabled = true),
+            new("GPU", () => _equipo.IsGpuEnabled = true),
+            // La fuente por USB puede estar ocupada por otro programa (iCUE, HWiNFO…): varios intentos.
+            new("PSU", () => _equipo.IsPsuEnabled = true, Intentos: 3),
+            new("Battery", () => _equipo.IsBatteryEnabled = true),
         };
+        if (HayPawnIO) todos.Add(new("Board", () => _equipo.IsMotherboardEnabled = true)); // la placa necesita PawnIO
+        todos.Add(new("Disk", () => { _discos?.Dispose(); _discos = new LectorDiscos(_log); }));
+        return solo is null ? todos : todos.Where(g => solo.Contains(g.Nombre));
     }
 
     public void Abrir()
     {
-        _equipo.Open();
-        _equipo.Accept(_visitante);
-        _discos = new LectorDiscos(_log);
+        try { _equipo.Open(); _abierto = true; }
+        catch (Exception e) { _log.LogError(e, L.T("No se pudo abrir LibreHardwareMonitor", "Could not open LibreHardwareMonitor")); }
+        var fallidos = _abierto ? Grupos.Activar(GruposPendientes()) : Grupos.Activar(GruposPendientes(["Disk"]));
+        if (!_abierto) fallidos.Insert(0, ("LibreHardwareMonitor", L.T("no se pudo abrir", "could not be opened")));
+        Fallidos = fallidos;
+        foreach (var (nombre, motivo) in Fallidos) _log.LogWarning(L.T("No se pudo leer {Grupo}: {Motivo}", "Could not read {Grupo}: {Motivo}"), nombre, motivo);
+        try { _equipo.Accept(_visitante); } catch (Exception e) { _log.LogWarning(e, "Accept"); }
         Columnas = ConstruirColumnas();
         _log.LogInformation(L.T("{N} sensores seleccionados", "{N} sensors selected"), Columnas.Count);
         if (!HayPawnIO)
@@ -69,6 +86,22 @@ public sealed class LectorSensores : IDisposable
                 "PawnIO is not installed: CPU load, GPU, RAM, disks and PSU are logged, but not CPU temperature/power or motherboard sensors."));
         else if (!TieneTemperaturaCpu)
             _log.LogWarning(L.T("No se detectó la temperatura de la CPU aunque PawnIO está instalado.", "CPU temperature not detected although PawnIO is installed."));
+    }
+
+    /// <summary>
+    /// Al abrir una sesión nueva: vuelve a intentar los grupos que fallaron. Devuelve true si alguno se recuperó
+    /// (entonces cambian las columnas, que solo pueden cambiar al empezar una sesión).
+    /// </summary>
+    public bool ReintentarFallidos()
+    {
+        if (!_abierto || Fallidos.Count == 0) return false;
+        var antes = Fallidos.Select(f => f.Nombre).ToList();
+        var siguen = Grupos.Activar(GruposPendientes(antes));
+        if (siguen.Count == antes.Count) { Fallidos = siguen; return false; }
+        Fallidos = siguen;
+        try { _equipo.Accept(_visitante); } catch { }
+        Columnas = ConstruirColumnas();
+        return true;
     }
 
     public bool TieneTemperaturaCpu => Columnas.Any(c => c.Hardware.StartsWith("CPU", StringComparison.Ordinal) && c.Nombre.EndsWith("[°C]", StringComparison.Ordinal));
