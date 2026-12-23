@@ -12,6 +12,44 @@ Si el PC se reinicia solo, se apaga, se cuelga o algo se pone al 100 % sin motiv
 
 **Requisitos:** Windows 10 1809 o posterior (probado solo en Windows 11), de 64 bits. En Windows ARM64 funciona emulado y sin PawnIO, sin probar.
 
+### Ejemplo
+
+Un extracto de un informe real (anonimizado con `--anonimizar`). El informe completo también trae las alertas, los programas sin firma válida, los procesos que más consumieron y el contexto de cada alerta.
+
+```markdown
+# Informe de la Caja negra: sesión 2026-12-23_132330
+Caja negra del PC, versión 0.10.4
+CPU: AMD Ryzen 9 7900X3D · GPU: NVIDIA GeForce RTX 4070 SUPER
+Sensores registrados: 47 · Duración: 5 min 16 s
+
+## Cómo terminó
+**Apagado o reinicio normal**, solicitado así: El proceso …\StartMenuExperienceHost.exe (<equipo>) inició el Reinicio del equipo <equipo> en nombre del usuario <equipo>\<usuario>…
+- 13:28:43 · Apagado o reinicio solicitado
+- 13:28:46 · Apagado limpio (registro detenido)
+- 13:28:48 · Windows se apagó
+- 13:29:30 · Windows arrancó
+- 13:29:30 · Tipo de arranque · BootType=0 (arranque en frío)
+
+## Sensores: mínimo, promedio y máximo
+| Sensor | Mín | Prom | Máx |
+| --- | --- | --- | --- |
+| CPU · CPU Total [%] | 0.1 | 2.8 | 37.2 |
+| RAM · Memory [%] | 14.9 | 38.3 | 45.5 |
+| GPU2 · GPU Core [°C] | 56 | 56.7 | 59 |
+| GPU2 · GPU Hot Spot [°C] | 66.9 | 68.1 | 69.5 |
+| GPU2 · GPU Package [W] | 11.6 | 12.9 | 37.2 |
+| PSU · Total watts [W] | 94 | 103.2 | 184 |
+| Disk0 C: · Temperature [°C] | 56 | 56 | 57 |
+
+## Últimos 2 minutos antes del final
+| Hora | CPU % | GPU °C | GPU % | GPU W | RAM % | Disco °C |
+| --- | --- | --- | --- | --- | --- | --- |
+| 13:28:43 | 14.5 | 56 | 31 | 12.9 | 45.5 | 61 |
+| 13:28:44 | 30.7 | 58 | 3 | 25.7 | 21.2 | 61 |
+| 13:28:45 | 9.6 | 58 | 3 | 35.8 | 16.2 | 61 |
+| 13:28:46 | 3.8 | 57 | 6 | 33.8 | 14.9 | 61 |
+```
+
 ## Instalación
 
 1. Descarga `CajaNegra-X.Y.Z.zip` de [Releases](../../releases) y descomprímelo.
@@ -95,6 +133,9 @@ Quita el servicio y `C:\Program Files\CajaNegra` (también admite `-Idioma es|en
 - Si un programa se cierra en milisegundos, a veces no se puede leer su ruta: se anota aparte como "sin datos" o "deducido".
 - La grabación empieza unos 5 segundos después de que arranque el servicio. Si el servicio se cierra de golpe, se pierden los segundos hasta que Windows lo vuelve a abrir.
 - La memoria de la gráfica en uso es la que informa el driver, y puede incluir memoria reservada (en NVIDIA sale unos cientos de MB por encima de `nvidia-smi`).
+- Las aplicaciones de la Microsoft Store (en `C:\Program Files\WindowsApps`) van firmadas como paquete, no dentro de cada `.exe`, y la Caja negra todavía no comprueba esa firma: pueden salir como "sin firma". Lo mismo con algunos juegos de la Store.
+- Los textos de los eventos de Windows salen en el idioma de Windows, aunque el informe esté en otro.
+- Sin probar todavía con casos reales: pantallazo azul, corte de luz, portátiles, procesadores Intel, PawnIO, Windows 10 y ARM64.
 - El malware avanzado puede esconderse de cualquier programa de este tipo.
 
 ## Compilar
