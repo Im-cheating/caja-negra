@@ -19,7 +19,7 @@ public static class Firma
 
     public static Resultado Verificar(string? ruta)
     {
-        if (string.IsNullOrEmpty(ruta) || !File.Exists(ruta)) return new Resultado(false, "desconocido (no se pudo leer)");
+        if (string.IsNullOrEmpty(ruta) || !File.Exists(ruta)) return new Resultado(false, L.T("desconocido (no se pudo leer)", "unknown (could not read)"));
         return Cache.GetOrAdd(ruta, r =>
         {
             if (VerificarConfianza(r))
@@ -34,8 +34,8 @@ public static class Firma
                 return new Resultado(true, editor);
             }
             if (r.StartsWith(CarpetaWindows, StringComparison.OrdinalIgnoreCase))
-                return new Resultado(true, "Windows (catálogo)");
-            return new Resultado(false, "sin firma");
+                return new Resultado(true, L.T("Windows (catálogo)", "Windows (catalog)"));
+            return new Resultado(false, L.T("sin firma", "unsigned"));
         });
     }
 

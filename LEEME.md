@@ -8,7 +8,9 @@ Un registrador para Windows que guarda **cada segundo** qué hace tu PC: tempera
 
 Si el PC se reinicia solo, se apaga, se cuelga o algo se pone al 100 % sin motivo, al volver a encenderlo tienes un **`resumen.md`** con cómo terminó la sesión, los máximos de cada componente, las alertas y los últimos 2 minutos segundo a segundo. Está pensado para leerlo tú o pegárselo a una IA.
 
-> **Estado: experimental.** Solo se ha probado en un PC (Ryzen 9 7900X3D, RTX 4070 SUPER, Windows 11). Está hecho con ayuda de IA (Claude). No es un antivirus.
+> **Estado: experimental.** Reconoce CPU Intel y AMD, gráficas NVIDIA, AMD e Intel (también integradas y portátiles con dos gráficas), discos SSD, NVMe y HDD, y baterías. Pero solo se ha probado en un PC real (Ryzen 9 7900X3D, RTX 4070 SUPER, Windows 11): el resto se ha probado con datos simulados. Si lo usas en otro equipo, [cuéntanos cómo fue](../../issues). Está hecho con ayuda de IA (Claude). No es un antivirus.
+
+**Requisitos:** Windows 10 1809 o posterior (probado solo en Windows 11), de 64 bits. En Windows ARM64 funciona emulado y sin PawnIO, sin probar.
 
 ## Instalación
 
@@ -17,9 +19,11 @@ Si el PC se reinicia solo, se apaga, se cuelga o algo se pone al 100 % sin motiv
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\instalar.ps1
    ```
-3. Elige **sin PawnIO** (recomendado) o **con PawnIO** (ver abajo). Para no tener que responder: `-SinPawnIO`, o `-ConPawnIO` si ya aceptas el riesgo. Al actualizar se conserva lo que elegiste.
+3. Elige **sin PawnIO** (recomendado) o **con PawnIO** (ver abajo). Para no tener que responder: `-SinPawnIO`, o `-ConPawnIO` si ya aceptas el riesgo. Al actualizar se conservan lo que elegiste y tu configuración.
 
-Se instala como servicio de Windows: arranca solo con el PC, no abre ventanas, usa unos 150 MB de RAM y muy poca CPU. El programa queda en `C:\Program Files\CajaNegra` y los registros en `C:\ProgramData\CajaNegra\sesiones` (se borran solos a los 30 días).
+El instalador y los informes salen en el idioma de Windows (español o inglés). Para elegirlo: `-Idioma es` o `-Idioma en`.
+
+Se instala como servicio de Windows: arranca solo con el PC, no abre ventanas, usa unos 150 MB de RAM y muy poca CPU. El programa queda en `C:\Program Files\CajaNegra` y los registros en `C:\ProgramData\CajaNegra\sesiones`. Se borran solos a los 30 días o cuando pasan de 2 GB (primero los más antiguos), y la grabación se pausa si al disco le queda menos de 1 GB libre. En portátiles con batería se graba cada 5 segundos para gastar menos.
 
 **Aviso de Windows:** el programa no tiene firma digital, así que SmartScreen puede mostrar "editor desconocido". El código está aquí para que lo revises o lo compiles tú mismo.
 
@@ -40,7 +44,7 @@ Se instala como servicio de Windows: arranca solo con el PC, no abre ventanas, u
 
 ## Qué guarda cada sesión
 
-Una carpeta por cada vez que arranca el PC (`yyyy-MM-dd_HHmmss`):
+Una carpeta por cada vez que arranca el PC (`yyyy-MM-dd_HHmmss`). También empieza una sesión nueva al volver de suspensión, de hibernación o del "inicio rápido" de Windows, y cada 24 horas si el PC no se apaga nunca:
 
 | Archivo | Qué tiene |
 | --- | --- |
@@ -49,7 +53,7 @@ Una carpeta por cada vez que arranca el PC (`yyyy-MM-dd_HHmmss`):
 | `procesos.csv` | Una fila por segundo con los 5 procesos que más CPU, GPU y RAM usan. |
 | `mapa_sensores.csv` | De qué hardware sale cada columna. |
 | `eventos.csv` | Eventos de Windows, programas que arrancan (ruta, proceso padre, firma) y alertas. |
-| `resumen.md` | Se crea cuando empieza la sesión siguiente (al encender el PC o al reiniciar el servicio). |
+| `resumen.md` | Se crea cuando empieza la sesión siguiente. Dice cómo terminó: apagado normal, suspensión, apagado inesperado, botón de encendido mantenido o pantallazo azul (con su código). |
 
 **Privacidad:** los registros se quedan en tu PC y no se envían a ningún sitio. Incluyen los nombres y rutas de los programas que usas: antes de compartir un resumen, genéralo anonimizado (oculta tu usuario, tu equipo y tus rutas). En PowerShell **como administrador**:
 
@@ -59,9 +63,21 @@ Una carpeta por cada vez que arranca el PC (`yyyy-MM-dd_HHmmss`):
 
 ## Alertas
 
-Se anotan en `eventos.csv` y salen en el resumen: CPU a más de 85 °C, GPU a más de 83 °C (punto caliente 95 °C), discos a más de 70 °C, RAM por encima del 90 %, disco al 100 % más de 10 s, y un programa **sin firma digital** que use más del 50 % de la CPU o la GPU durante un minuto. Los programas sin firma o que arrancan desde carpetas raras (Temp, Descargas…) se marcan como sospechosos.
+Se anotan en `eventos.csv` y salen en el resumen. Los límites de temperatura se ajustan solos a la marca, un poco por debajo de donde cada fabricante empieza a frenar el chip:
 
-Los límites se cambian en `C:\Program Files\CajaNegra\appsettings.json` (sección `Alertas`); luego reinicia el servicio. Ajústalos a tu hardware: un Ryzen X3D se frena hacia 89 °C, un Intel moderno hacia 100 °C.
+| Componente | Límite |
+| --- | --- |
+| CPU | 85 °C en Ryzen X3D, 95 °C en el resto de AMD e Intel (necesita PawnIO) |
+| Gráfica (núcleo) | 83 °C NVIDIA, 95 °C AMD, 90 °C Intel |
+| Gráfica (punto caliente) | 95 °C NVIDIA, 105 °C AMD, 100 °C Intel |
+| Memoria de la gráfica | 100 °C |
+| Discos | 70 °C SSD y NVMe, 55 °C HDD |
+
+Además: RAM por encima del 90 %, disco al 100 % más de 10 s, y un programa **sin firma digital** que use más del 50 % de la CPU o la GPU durante un minuto. Los programas sin firma o que arrancan desde carpetas raras (Temp, Descargas…) se marcan como sospechosos.
+
+También se anotan, entre otros: pantallazos azules, errores de hardware (WHEA), reinicios y errores del driver de la gráfica, errores y bloques defectuosos de los discos, la CPU frenada por el firmware y la memoria casi agotada. Si un evento se repite mucho, se agrupa una vez por minuto.
+
+Los límites se cambian en `C:\Program Files\CajaNegra\appsettings.json` (sección `Alertas`; `0` es automático); luego reinicia el servicio.
 
 ## Desinstalar
 
@@ -69,7 +85,7 @@ Los límites se cambian en `C:\Program Files\CajaNegra\appsettings.json` (secci�
 powershell -ExecutionPolicy Bypass -File .\desinstalar.ps1
 ```
 
-Quita el servicio y `C:\Program Files\CajaNegra`. Si la Caja negra instaló PawnIO, pregunta si quitarlo también. **Los registros se conservan** en `C:\ProgramData\CajaNegra`: bórralos a mano si no los quieres.
+Quita el servicio y `C:\Program Files\CajaNegra` (también admite `-Idioma es|en`). Si la Caja negra instaló PawnIO, pregunta si quitarlo también. **Los registros se conservan** en `C:\ProgramData\CajaNegra`: bórralos a mano si no los quieres.
 
 ## Limitaciones
 

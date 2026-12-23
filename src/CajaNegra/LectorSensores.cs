@@ -63,12 +63,15 @@ public sealed class LectorSensores : IDisposable
         _equipo.Accept(_visitante);
         _discos = new LectorDiscos(_log);
         Columnas = ConstruirColumnas();
-        _log.LogInformation("{N} sensores seleccionados", Columnas.Count);
+        _log.LogInformation(L.T("{N} sensores seleccionados", "{N} sensors selected"), Columnas.Count);
         if (!HayPawnIO)
-            _log.LogInformation("PawnIO no está instalado: se registran la carga de la CPU, la gráfica, la RAM, los discos y la fuente, pero no la temperatura ni el consumo de la CPU ni los sensores de la placa.");
-        else if (!Columnas.Any(c => c.Hardware.StartsWith("CPU", StringComparison.Ordinal) && c.Nombre.Contains("°C")))
-            _log.LogWarning("No se detectó la temperatura de la CPU aunque PawnIO está instalado.");
+            _log.LogInformation(L.T("PawnIO no está instalado: se registran la carga de la CPU, la gráfica, la RAM, los discos y la fuente, pero no la temperatura ni el consumo de la CPU ni los sensores de la placa.",
+                "PawnIO is not installed: CPU load, GPU, RAM, disks and PSU are logged, but not CPU temperature/power or motherboard sensors."));
+        else if (!TieneTemperaturaCpu)
+            _log.LogWarning(L.T("No se detectó la temperatura de la CPU aunque PawnIO está instalado.", "CPU temperature not detected although PawnIO is installed."));
     }
+
+    public bool TieneTemperaturaCpu => Columnas.Any(c => c.Hardware.StartsWith("CPU", StringComparison.Ordinal) && c.Nombre.EndsWith("[°C]", StringComparison.Ordinal));
 
     public void Actualizar()
     {
@@ -79,11 +82,15 @@ public sealed class LectorSensores : IDisposable
     /// <summary>Descripción del hardware para la cabecera de la sesión.</summary>
     public IEnumerable<string> DescribirHardware() =>
         _equipo.Hardware.Select(h => $"{TipoLegible(h.HardwareType)}: {h.Name}")
-            .Concat((_discos?.Discos ?? []).Select(d => $"Disco{d.Numero}" + (d.Letras.Length > 0 ? $" ({d.Letras})" : "") + $": {d.Nombre}"));
+            .Concat((_discos?.Discos ?? []).Select(HardwareDisco));
 
     /// <summary>"Disco0 C:" — el número es el de Windows (Administración de discos), con sus letras de unidad.</summary>
     private static string EtiquetaDisco(LectorDiscos.Disco d) =>
-        $"Disco{d.Numero}" + (string.IsNullOrEmpty(d.Letras) ? "" : " " + d.Letras);
+        $"Disk{d.Numero}" + (string.IsNullOrEmpty(d.Letras) ? "" : " " + d.Letras);
+
+    /// <summary>"Disk0 (C:): Samsung 990 PRO [SSD]": el tipo sirve para elegir el límite de temperatura.</summary>
+    private static string HardwareDisco(LectorDiscos.Disco d) =>
+        $"Disk{d.Numero}" + (d.Letras.Length > 0 ? $" ({d.Letras})" : "") + $": {d.Nombre}" + (d.Tipo.Length > 0 ? $" [{d.Tipo}]" : "");
 
     private List<Columna> ConstruirColumnas()
     {
@@ -92,7 +99,10 @@ public sealed class LectorSensores : IDisposable
 
         foreach (var hw in _equipo.Hardware)
         {
-            var etiqueta = EtiquetaHardware(hw.HardwareType, contadores);
+            // LibreHardwareMonitor da dos "memorias": la física (/ram) y la virtual (/vram). Se distinguen por su identificador.
+            var etiqueta = hw.HardwareType == HardwareType.Memory && hw.Identifier.ToString().Contains("vram", StringComparison.OrdinalIgnoreCase)
+                ? "VirtualMemory"
+                : EtiquetaHardware(hw.HardwareType, contadores);
             foreach (var sub in new[] { hw }.Concat(hw.SubHardware))
             {
                 foreach (var s in sub.Sensors.OrderBy(s => s.SensorType).ThenBy(s => s.Index))
@@ -116,13 +126,13 @@ public sealed class LectorSensores : IDisposable
             if (!_todo && HayPawnIO && hw.HardwareType == HardwareType.Cpu)
             {
                 var nucleos = hw.Sensors
-                    .Where(s => s.SensorType == SensorType.Clock && s.Name.StartsWith("Core #", StringComparison.Ordinal))
+                    .Where(s => s.SensorType == SensorType.Clock && EsNucleo(s.Name))
                     .ToList();
                 if (nucleos.Count > 0)
                 {
-                    columnas.Add(new Columna($"{etiqueta} · Frecuencia promedio [MHz]", $"{etiqueta}: {hw.Name}", "calculado:promedio-nucleos",
+                    columnas.Add(new Columna($"{etiqueta} · Clock average [MHz]", $"{etiqueta}: {hw.Name}", "calculado:promedio-nucleos",
                         () => Promedio(nucleos)));
-                    columnas.Add(new Columna($"{etiqueta} · Frecuencia máxima [MHz]", $"{etiqueta}: {hw.Name}", "calculado:max-nucleos",
+                    columnas.Add(new Columna($"{etiqueta} · Clock max [MHz]", $"{etiqueta}: {hw.Name}", "calculado:max-nucleos",
                         () => Maximo(nucleos)));
                 }
             }
@@ -131,7 +141,7 @@ public sealed class LectorSensores : IDisposable
         foreach (var d in _discos?.Discos ?? [])
         {
             var etiqueta = EtiquetaDisco(d);
-            var hardware = $"Disco{d.Numero}" + (d.Letras.Length > 0 ? $" ({d.Letras})" : "") + $": {d.Nombre}";
+            var hardware = HardwareDisco(d);
             var disco = d.Numero;
             columnas.Add(new Columna($"{etiqueta} · Temperature [°C]", hardware, $"wmi:MSFT_StorageReliabilityCounter/{disco}",
                 () => _discos!.Temperatura(disco)));
@@ -147,6 +157,11 @@ public sealed class LectorSensores : IDisposable
             .ToList();
     }
 
+    /// <summary>Núcleo individual: "Core #3" (AMD), "CPU Core #3", "P-Core #3" o "E-Core #3" (Intel).</summary>
+    private static bool EsNucleo(string n) =>
+        n.StartsWith("Core #", StringComparison.Ordinal) || n.StartsWith("CPU Core #", StringComparison.Ordinal)
+        || n.StartsWith("P-Core #", StringComparison.Ordinal) || n.StartsWith("E-Core #", StringComparison.Ordinal);
+
     /// <summary>Qué sensores entran en el modo "esencial". Regla: lo que sirve para auditar, no cada núcleo.</summary>
     private static bool EsEsencial(HardwareType tipo, bool esSubHardware, ISensor s)
     {
@@ -156,7 +171,9 @@ public sealed class LectorSensores : IDisposable
             case HardwareType.Cpu:
                 return s.SensorType switch
                 {
-                    SensorType.Temperature => !n.StartsWith("Core #", StringComparison.Ordinal) || n.Contains("CCD"),
+                    // Sin cada núcleo (salvo los CCD de AMD) y sin "Distance to TjMax", que no es una temperatura
+                    // sino cuánto falta para el límite: bajaría con el calor y daría alertas al revés.
+                    SensorType.Temperature => (!EsNucleo(n) || n.Contains("CCD")) && !n.Contains("Distance to TjMax"),
                     SensorType.Load => n == "CPU Total" || n == "CPU Core Max",
                     SensorType.Power => n.Contains("Package") || n.Contains("Cores"),
                     SensorType.Voltage => n.Contains("Core") || n.Contains("SoC") || n.Contains("VID"),
@@ -169,7 +186,7 @@ public sealed class LectorSensores : IDisposable
                 return s.SensorType switch
                 {
                     SensorType.Temperature => true,
-                    SensorType.Load => n is "GPU Core" or "GPU Memory Controller" or "D3D 3D" or "GPU Video Engine",
+                    SensorType.Load => n is "GPU Core" or "GPU Memory Controller" or "D3D 3D" or "GPU Video Engine" or "GPU Memory",
                     SensorType.Clock => n is "GPU Core" or "GPU Memory",
                     SensorType.Power => n.Contains("Package") || n.Contains("Total") || n == "GPU Power",
                     SensorType.SmallData => n.Contains("Memory Used") || n.Contains("Memory Total"),
@@ -216,10 +233,10 @@ public sealed class LectorSensores : IDisposable
         HardwareType.Cpu => "CPU",
         HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel => "GPU",
         HardwareType.Memory => "RAM",
-        HardwareType.Storage => "Disco",
-        HardwareType.Motherboard or HardwareType.SuperIO => "Placa",
-        HardwareType.Psu => "Fuente",
-        HardwareType.Battery => "Bateria",
+        HardwareType.Storage => "Disk",
+        HardwareType.Motherboard or HardwareType.SuperIO => "Board",
+        HardwareType.Psu => "PSU",
+        HardwareType.Battery => "Battery",
         _ => tipo.ToString(),
     };
 
@@ -290,10 +307,11 @@ public sealed class LectorSensores : IDisposable
             }
 
             var t = System.Diagnostics.Stopwatch.StartNew();
-            hardware.Update();
+            // Un componente que falla no debe tumbar la muestra ni el servicio: sus columnas quedan vacías.
+            try { hardware.Update(); } catch { }
             var ms = t.Elapsed.TotalMilliseconds;
             Tiempos.AddOrUpdate(hardware.Name, (ms, 1), (_, v) => (v.Total + ms, v.Veces + 1));
-            foreach (var sub in hardware.SubHardware) sub.Accept(this);
+            foreach (var sub in hardware.SubHardware) { try { sub.Accept(this); } catch { } }
         }
 
         public void VisitSensor(ISensor sensor) { }

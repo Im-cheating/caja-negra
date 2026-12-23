@@ -16,6 +16,12 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
     public const string MarcaActiva = "Vigilancia de arranques activa";
 
     private ManagementEventWatcher? _vigilante;
+    private bool _activa;
+    private string? _error;
+
+    /// <summary>Escribe en eventos.csv si la vigilancia funciona (al empezar cada sesión). El texto es una marca fija.</summary>
+    public void AnotarEstado() =>
+        bitacora.Anotar(DateTime.Now, "sesion", "CajaNegra", "", _activa ? MarcaActiva : "Vigilancia de arranques NO disponible: " + (_error ?? "?"));
     private readonly ConcurrentDictionary<string, byte> _vistos = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _rutasPorNombre = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _ultimaRepeticion = new(StringComparer.OrdinalIgnoreCase);
@@ -39,12 +45,14 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
                 ThreadPool.QueueUserWorkItem(_ => Anotar(hora, pid, padre, nombre, ruta, rutaPadre));
             };
             _vigilante.Start();
-            bitacora.Anotar(DateTime.Now, "sesion", "CajaNegra", "", MarcaActiva);
+            _activa = true;
+            AnotarEstado();
         }
         catch (Exception e)
         {
-            log.LogWarning(e, "No se pudo vigilar el arranque de programas (¿falta ejecutar como administrador?)");
-            bitacora.Anotar(DateTime.Now, "sesion", "CajaNegra", "", "Vigilancia de arranques NO disponible: " + e.Message);
+            log.LogWarning(e, L.T("No se pudo vigilar el arranque de programas (¿falta ejecutar como administrador?)", "Could not watch program starts (not running as administrator?)"));
+            _error = e.Message;
+            AnotarEstado();
         }
     }
 
@@ -71,7 +79,7 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
             {
                 // El programa se cerró antes de poder leerlo. No se sabe si es bueno o malo: se anota aparte,
                 // sin llamarlo sospechoso, y agrupado para que uno que se repite cada pocos segundos no llene el archivo.
-                AnotarSinDatos(hora, nombre, pid, $"padre={nombrePadre} ({padre})");
+                AnotarSinDatos(hora, nombre, pid, L.T($"padre={nombrePadre} ({padre})", $"parent={nombrePadre} ({padre})"));
                 return;
             }
 
@@ -88,13 +96,16 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
                 // No se sabe si el proceso era de verdad ese archivo: un programa malo breve podría llamarse "svchost.exe".
                 // Se anota aparte y la firma se da como la del archivo supuesto, no como comprobada.
                 bitacora.Anotar(hora, sospechoso ? "arranque-sospechoso" : "arranque-deducido", nombre, pid.ToString(),
-                    $"se cerró antes de leer su ruta; ruta supuesta={ruta}; padre={nombrePadre} ({padre}); "
-                    + $"firma del archivo supuesto={firma.Editor} (no comprobado que fuera ese archivo)" + (rara ? "; carpeta inusual" : ""));
+                    L.T($"se cerró antes de leer su ruta; ruta supuesta={ruta}; padre={nombrePadre} ({padre}); "
+                        + $"firma del archivo supuesto={firma.Editor} (no comprobado que fuera ese archivo)" + (rara ? "; carpeta inusual" : ""),
+                        $"exited before its path could be read; assumed path={ruta}; parent={nombrePadre} ({padre}); "
+                        + $"signature of the assumed file={firma.Editor} (not verified to be that file)" + (rara ? "; unusual folder" : "")));
                 return;
             }
 
             bitacora.Anotar(hora, sospechoso ? "arranque-sospechoso" : "arranque", nombre, pid.ToString(),
-                $"ruta={ruta}; padre={nombrePadre} ({padre}); firma={firma.Editor}" + (rara ? "; carpeta inusual" : ""));
+                L.T($"ruta={ruta}; padre={nombrePadre} ({padre}); firma={firma.Editor}" + (rara ? "; carpeta inusual" : ""),
+                    $"path={ruta}; parent={nombrePadre} ({padre}); signature={firma.Editor}" + (rara ? "; unusual folder" : "")));
         }
         catch (Exception e)
         {
@@ -143,23 +154,36 @@ public sealed class VigilanteArranques(Bitacora bitacora, ILogger<VigilanteArran
             veces = acumuladas;
         }
         bitacora.Anotar(hora, "arranque-sin-datos", nombre, pid.ToString(),
-            $"se cerró antes de poder leer su ruta y su firma; {detalle}"
-            + (veces > 1 ? $"; {veces} arranques así desde la anotación anterior" : ""));
+            L.T($"se cerró antes de poder leer su ruta y su firma; {detalle}", $"exited before its path and signature could be read; {detalle}")
+            + (veces > 1 ? L.T($"; {veces} arranques así desde la anotación anterior", $"; {veces} starts like this since the previous entry") : ""));
     }
 
     public void Dispose()
     {
         try { _vigilante?.Stop(); _vigilante?.Dispose(); } catch { }
-        // Cada programa se anota una vez; al cerrar se escribe cuántas veces arrancó en total.
+        VolcarCuentas();
+    }
+
+    /// <summary>
+    /// Al cerrar una sesión: escribe cuántas veces arrancó cada programa y empieza a contar de cero,
+    /// para que la sesión siguiente vuelva a anotar cada programa la primera vez que arranque.
+    /// </summary>
+    public void VolcarCuentas()
+    {
         try
         {
             foreach (var (clave, c) in _cuenta.Where(kv => kv.Value.Veces > 1))
                 bitacora.Anotar(DateTime.Now, "arranque-repeticiones", c.Nombre, "",
-                    $"{c.Veces} arranques ({c.Tipo}); primera {c.Primera:yyyy-MM-dd HH:mm:ss}; última {c.Ultima:yyyy-MM-dd HH:mm:ss}; {clave}");
+                    L.T($"{c.Veces} arranques ({c.Tipo}); primera {c.Primera:yyyy-MM-dd HH:mm:ss}; última {c.Ultima:yyyy-MM-dd HH:mm:ss}; {clave}",
+                        $"{c.Veces} starts ({c.Tipo}); first {c.Primera:yyyy-MM-dd HH:mm:ss}; last {c.Ultima:yyyy-MM-dd HH:mm:ss}; {clave}"));
             lock (_sinDatos)
                 foreach (var (nombre, s) in _sinDatos.Where(kv => kv.Value.Veces > 0))
-                    bitacora.Anotar(DateTime.Now, "arranque-sin-datos", nombre, "", $"cierre de sesión; {s.Veces} arranques así desde la anotación anterior");
+                    bitacora.Anotar(DateTime.Now, "arranque-sin-datos", nombre, "", L.T($"cierre de sesión; {s.Veces} arranques así desde la anotación anterior", $"session closed; {s.Veces} starts like this since the previous entry"));
         }
         catch { }
+        _cuenta.Clear();
+        _vistos.Clear();
+        _ultimaRepeticion.Clear();
+        lock (_sinDatos) _sinDatos.Clear();
     }
 }

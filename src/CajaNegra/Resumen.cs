@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CajaNegra;
 
@@ -7,57 +8,93 @@ namespace CajaNegra;
 /// Genera resumen.md de una sesión: cómo terminó, estadísticas por componente, momentos y alertas,
 /// arranques sospechosos, procesos que más consumieron y los últimos minutos antes del final.
 /// Está pensado para leerlo una persona o pegárselo a una IA.
+/// Lee los CSV en flujo (sin cargarlos enteros), así que sirve también para sesiones largas.
+/// Entiende las sesiones de versiones anteriores (claves en español, columnas "Disco"/"Placa").
 /// </summary>
 public static class Resumen
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private const string FormatoHora = "yyyy-MM-dd HH:mm:ss";
+    private const int FilasFinales = 120;
 
     /// <summary>
-    /// Columnas clave para las tablas de "últimos minutos" y contexto de alertas. Se buscan por nombre
-    /// porque cada PC llama distinto a sus sensores.
+    /// Columnas clave para las tablas de "últimos minutos" y contexto de alertas, por orden de preferencia.
+    /// Se buscan por nombre porque cada PC llama distinto a sus sensores (AMD, Intel, NVIDIA…).
     /// </summary>
-    private static readonly (string Etiqueta, Func<string, bool> Coincide)[] ColumnasClave =
+    private static readonly (string Etiqueta, Func<string, bool>[] Coincide)[] ColumnasClave =
     [
-        ("CPU °C", n => n.StartsWith("CPU ·") && n.EndsWith("[°C]") && (n.Contains("Tctl") || n.Contains("Package") || n.Contains("Core (Tctl"))),
-        ("CPU %", n => n == "CPU · CPU Total [%]"),
-        ("CPU W", n => n.StartsWith("CPU ·") && n.Contains("Package") && n.EndsWith("[W]")),
-        ("GPU °C", n => n.StartsWith("GPU") && n.Contains("GPU Core [°C]")),
-        ("GPU hotspot °C", n => n.StartsWith("GPU") && n.Contains("Hot Spot") && n.EndsWith("[°C]")),
-        ("GPU %", n => n.StartsWith("GPU") && n.Contains("GPU Core [%]")),
-        ("GPU W", n => n.StartsWith("GPU") && n.EndsWith("[W]")),
-        ("RAM %", n => n.StartsWith("RAM") && n.EndsWith("[%]")),
+        ("CPU °C", [
+            n => n.StartsWith("CPU ·") && n.EndsWith("[°C]") && n.Contains("Tctl"),
+            n => n.StartsWith("CPU ·") && n.EndsWith("[°C]") && n.Contains("Package"),
+            n => n.StartsWith("CPU ·") && n.EndsWith("[°C]") && (n.Contains("Core Max") || n.Contains("Core Average")),
+        ]),
+        ("CPU %", [n => n == "CPU · CPU Total [%]"]),
+        ("CPU W", [n => n.StartsWith("CPU ·") && n.Contains("Package") && n.EndsWith("[W]")]),
+        ("GPU °C", [n => n.StartsWith("GPU") && n.Contains("GPU Core [°C]")]),
+        ("GPU hotspot °C", [n => n.StartsWith("GPU") && n.Contains("Hot Spot") && n.EndsWith("[°C]")]),
+        ("GPU %", [n => n.StartsWith("GPU") && n.Contains("GPU Core [%]"), n => n.StartsWith("GPU") && n.Contains("D3D 3D [%]")]),
+        ("GPU W", [n => n.StartsWith("GPU") && n.EndsWith("[W]") && (n.Contains("Package") || n.Contains("GPU Power") || n.Contains("Total"))]),
+        ("RAM %", [n => n.StartsWith("RAM ·") && n.Contains("Memory") && n.EndsWith("[%]")]),
+        ("Disk °C", [n => n.StartsWith("Disk") && n.EndsWith("[°C]")]),
+        ("Battery %", [n => n.StartsWith("Battery") && n.Contains("Charge Level")]),
     ];
+
+    /// <summary>Estadísticas de una columna, calculadas sobre la marcha.</summary>
+    private sealed class Stat
+    {
+        public double Min = double.MaxValue, Max = double.MinValue, Suma;
+        public long N;
+        public void Add(double v) { if (v < Min) Min = v; if (v > Max) Max = v; Suma += v; N++; }
+    }
 
     public static string Generar(string carpeta, bool anonimizar)
     {
         var sb = new StringBuilder();
         var lineasSesion = File.Exists(Path.Combine(carpeta, "sesion.txt"))
             ? File.ReadAllLines(Path.Combine(carpeta, "sesion.txt")) : [];
-
-        var sensores = Csv.Leer(Path.Combine(carpeta, "sensores.csv")).ToList();
-        var procesos = Csv.Leer(Path.Combine(carpeta, "procesos.csv")).ToList();
-        var eventos = Csv.Leer(Path.Combine(carpeta, "eventos.csv")).Skip(1).ToList();
-
-        var cabecera = sensores.Count > 0 ? sensores[0] : [];
-        var filas = sensores.Skip(1).Where(f => f.Length == cabecera.Length).ToList();
+        var eventos = Csv.Leer(Path.Combine(carpeta, "eventos.csv")).Skip(1).Where(e => e.Length >= 5).ToList();
 
         DateTime? inicio = Fecha(lineasSesion.FirstOrDefault(l => l.StartsWith("Inicio: "))?["Inicio: ".Length..]);
-        DateTime? ultimaMuestra = filas.Count > 0 ? Fecha(filas[^1][0]) : null;
-        bool finOrdenado = lineasSesion.Any(l => l.StartsWith("Fin: "));
+        var lineaFin = lineasSesion.LastOrDefault(l => l.StartsWith("Fin: "));
+
+        // Alertas de las que se mostrará el contexto (las 5 primeras).
+        var alertas = eventos.Where(e => e[1] == "alerta").Take(5).Select(a => (Fila: a, Hora: Fecha(a[0]))).Where(a => a.Hora.HasValue).ToList();
+
+        // ---- Paso único por sensores.csv ----
+        string[] cabecera = [];
+        var stats = new List<Stat>();
+        var finales = new Queue<string[]>();
+        var ventanas = alertas.Select(_ => new List<string[]>()).ToList();
+        long filas = 0;
+        foreach (var f in Csv.Leer(Path.Combine(carpeta, "sensores.csv")))
+        {
+            if (cabecera.Length == 0) { cabecera = f; stats = cabecera.Select(_ => new Stat()).ToList(); continue; }
+            if (f.Length != cabecera.Length) continue;
+            filas++;
+            for (int c = 1; c < f.Length; c++) if (Numero(f[c]) is double v) stats[c].Add(v);
+            finales.Enqueue(f);
+            if (finales.Count > FilasFinales) finales.Dequeue();
+            if (alertas.Count > 0 && Fecha(f[0]) is DateTime h)
+                for (int i = 0; i < alertas.Count; i++)
+                    if (Math.Abs((h - alertas[i].Hora!.Value).TotalSeconds) <= 30) ventanas[i].Add(f);
+        }
+        var ultimas = finales.ToList();
+        DateTime? ultimaMuestra = ultimas.Count > 0 ? Fecha(ultimas[^1][0]) : null;
 
         // 1. Cabecera
-        sb.AppendLine($"# Informe de la Caja negra: sesión {Path.GetFileName(carpeta)}");
+        sb.AppendLine(L.T($"# Informe de la Caja negra: sesión {Path.GetFileName(carpeta)}", $"# Black box report: session {Path.GetFileName(carpeta)}"));
         sb.AppendLine();
-        foreach (var l in lineasSesion.Where(l => !l.StartsWith("Fin: "))) sb.AppendLine(l.StartsWith("  ") ? "- " + l.Trim() : l + "  ");
+        foreach (var l in lineasSesion.Where(l => !l.StartsWith("Fin: ") && !l.StartsWith("Tiempo de lectura") && !l.StartsWith("  ") || l.StartsWith("  ") && !l.Contains(" ms de media")))
+            sb.AppendLine(l.StartsWith("  ") ? "- " + l.Trim() : TraducirLineaSesion(l) + "  ");
         if (inicio.HasValue && ultimaMuestra.HasValue)
-            sb.AppendLine($"Última muestra: {ultimaMuestra.Value.ToString(FormatoHora, Inv)} (duración {Duracion(ultimaMuestra.Value - inicio.Value)})  ");
+            sb.AppendLine(L.T($"Última muestra: {ultimaMuestra.Value.ToString(FormatoHora, Inv)} (duración {Duracion(ultimaMuestra.Value - inicio.Value)})  ",
+                $"Last sample: {ultimaMuestra.Value.ToString(FormatoHora, Inv)} (duration {Duracion(ultimaMuestra.Value - inicio.Value)})  "));
         sb.AppendLine();
 
         // 2. Cómo terminó
-        sb.AppendLine("## Cómo terminó");
+        sb.AppendLine(L.T("## Cómo terminó", "## How it ended"));
         sb.AppendLine();
-        sb.AppendLine(ComoTermino(inicio, ultimaMuestra, finOrdenado, out var eventosCierre));
+        sb.AppendLine(ComoTermino(carpeta, inicio, ultimaMuestra, lineaFin, out var eventosCierre));
         if (eventosCierre.Count > 0)
         {
             sb.AppendLine();
@@ -67,111 +104,62 @@ public static class Resumen
         sb.AppendLine();
 
         // 3. Tabla por componente
-        sb.AppendLine("## Sensores: mínimo, promedio y máximo");
+        sb.AppendLine(L.T("## Sensores: mínimo, promedio y máximo", "## Sensors: minimum, average and maximum"));
         sb.AppendLine();
-        if (filas.Count == 0) sb.AppendLine("No hay muestras de sensores en esta sesión.");
+        if (filas == 0) sb.AppendLine(L.T("No hay muestras de sensores en esta sesión.", "No sensor samples in this session."));
         else
         {
-            sb.AppendLine("| Sensor | Mín | Prom | Máx |");
+            sb.AppendLine(L.T("| Sensor | Mín | Prom | Máx |", "| Sensor | Min | Avg | Max |"));
             sb.AppendLine("| --- | --- | --- | --- |");
             for (int c = 1; c < cabecera.Length; c++)
-            {
-                var vals = filas.Select(f => Numero(f[c])).Where(v => v.HasValue).Select(v => v!.Value).ToList();
-                if (vals.Count == 0) continue;
-                sb.AppendLine($"| {cabecera[c]} | {F(vals.Min())} | {F(vals.Average())} | {F(vals.Max())} |");
-            }
+                if (stats[c].N > 0)
+                    sb.AppendLine($"| {cabecera[c]} | {F(stats[c].Min)} | {F(stats[c].Suma / stats[c].N)} | {F(stats[c].Max)} |");
         }
         sb.AppendLine();
 
         // 4. Momentos y alertas
-        var momentos = eventos.Where(e => e.Length >= 5 && e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso").ToList();
-        sb.AppendLine("## Momentos y alertas");
+        var momentos = eventos.Where(e => e[1] is "evento" or "alerta" or "alerta-fin" or "arranque-sospechoso").ToList();
+        sb.AppendLine(L.T("## Momentos y alertas", "## Events and alerts"));
         sb.AppendLine();
-        if (momentos.Count == 0) sb.AppendLine("Ningún evento relevante ni alerta durante la sesión.");
+        if (momentos.Count == 0) sb.AppendLine(L.T("Ningún evento relevante ni alerta durante la sesión.", "No relevant events or alerts during the session."));
         foreach (var e in momentos.Take(80))
             sb.AppendLine($"- {e[0]} · {Etiqueta(e[1])} · {e[2]} · {Recortar(e[4], 220)}");
-        if (momentos.Count > 80) sb.AppendLine($"- … y {momentos.Count - 80} más en eventos.csv");
+        if (momentos.Count > 80) sb.AppendLine(L.T($"- … y {momentos.Count - 80} más en eventos.csv", $"- … and {momentos.Count - 80} more in eventos.csv"));
         sb.AppendLine();
 
-        // 5. Arranques sospechosos (resumen agrupado)
-        var sospechosos = eventos.Where(e => e.Length >= 5 && e[1] == "arranque-sospechoso")
-            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: g.Count(), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
-        sb.AppendLine("## Programas sin firma o desde carpetas inusuales");
-        sb.AppendLine();
-        var vigilado = eventos.Any(e => e.Length >= 5 && e[1] == "sesion" && e[4] == VigilanteArranques.MarcaActiva);
-        var sinVigilar = eventos.FirstOrDefault(e => e.Length >= 5 && e[1] == "sesion" && e[4].StartsWith("Vigilancia de arranques NO", StringComparison.Ordinal));
-        if (!vigilado)
-            sb.AppendLine("**No se vigilaron los arranques de programas en esta sesión**, así que no se puede saber si se abrió algo sospechoso."
-                + (sinVigilar != null ? " Motivo: " + Recortar(sinVigilar[4], 200) : ""));
-        else if (sospechosos.Count == 0) sb.AppendLine("Ninguno.");
-        else
-        {
-            sb.AppendLine("| Programa | Veces | Primera vez | Detalle |");
-            sb.AppendLine("| --- | --- | --- | --- |");
-            foreach (var s in sospechosos) sb.AppendLine($"| {s.Nombre} | {s.Veces} | {s.Primero} | {Recortar(s.Detalle, 160)} |");
-        }
-        sb.AppendLine();
+        // 5. Arranques sospechosos, deducidos y sin datos
+        SeccionArranques(sb, eventos);
 
-        var sinDatos = eventos.Where(e => e.Length >= 5 && e[1] == "arranque-sin-datos")
-            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Anotaciones: g.Count(), Total: g.Sum(VecesSinDatos), Primero: g.First()[0])).ToList();
-        var deducidos = eventos.Where(e => e.Length >= 5 && e[1] == "arranque-deducido")
-            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: Repeticiones(eventos, g.Key, "arranque-deducido", g.Count()), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
-        if (deducidos.Count > 0)
-        {
-            sb.AppendLine("### Programas breves identificados solo por su nombre");
-            sb.AppendLine();
-            sb.AppendLine("Se cerraron antes de leer su ruta; se supone cuál era por el nombre o por su proceso padre. Si el nombre imita a uno de Windows, la firma mostrada podría no ser la suya.");
-            sb.AppendLine();
-            sb.AppendLine("| Programa | Veces | Primera vez | Detalle |");
-            sb.AppendLine("| --- | --- | --- | --- |");
-            foreach (var d in deducidos) sb.AppendLine($"| {d.Nombre} | {d.Veces} | {d.Primero} | {Recortar(d.Detalle, 200)} |");
-            sb.AppendLine();
-        }
-
-        if (sinDatos.Count > 0)
-        {
-            sb.AppendLine("### Programas que se cerraron antes de poder comprobarlos");
-            sb.AppendLine();
-            sb.AppendLine("No se pudo leer su ruta ni su firma. Casi siempre son ayudantes legítimos que duran milisegundos, pero un programa malicioso breve también saldría aquí.");
-            sb.AppendLine();
-            sb.AppendLine("| Programa | Arranques | Primera vez |");
-            sb.AppendLine("| --- | --- | --- |");
-            foreach (var d in sinDatos.OrderByDescending(d => d.Total)) sb.AppendLine($"| {d.Nombre} | {d.Total} | {d.Primero} |");
-            sb.AppendLine();
-        }
-
-        // 6. Procesos que más consumieron
-        sb.AppendLine("## Procesos que más consumieron");
+        // 6. Procesos que más consumieron (segundo paso, en flujo, por procesos.csv)
+        var horasNecesarias = new HashSet<string>();
+        var seleccion = ultimas.Select((f, i) => (f, i)).Where(x => x.i >= ultimas.Count - 30 || x.i % 5 == 0).Select(x => x.f).ToList();
+        var ventanasCada5 = ventanas.Select(v => v.Where((_, i) => i % 5 == 0).ToList()).ToList();
+        foreach (var f in seleccion.Concat(ventanasCada5.SelectMany(v => v))) horasNecesarias.Add(f[0]);
+        var (tablaProcesos, topPorHora) = LeerProcesos(Path.Combine(carpeta, "procesos.csv"), horasNecesarias);
+        sb.AppendLine(L.T("## Procesos que más consumieron", "## Top resource consumers"));
         sb.AppendLine();
-        sb.AppendLine(TablaProcesos(procesos));
+        sb.AppendLine(tablaProcesos);
         sb.AppendLine();
 
         // 7. Últimos minutos
-        var clave = IndicesClave(cabecera, filas);
-        sb.AppendLine("## Últimos 2 minutos antes del final");
+        var clave = IndicesClave(cabecera, stats);
+        sb.AppendLine(L.T("## Últimos 2 minutos antes del final", "## Last 2 minutes before the end"));
         sb.AppendLine();
-        sb.AppendLine("Últimos 30 s segundo a segundo; antes, cada 5 s.");
+        sb.AppendLine(L.T("Últimos 30 s segundo a segundo; antes, cada 5 s.", "Last 30 s every second; before that, every 5 s."));
         sb.AppendLine();
-        var ultimas = filas.Skip(Math.Max(0, filas.Count - 120)).ToList();
-        var seleccion = ultimas.Select((f, i) => (f, i)).Where(x => x.i >= ultimas.Count - 30 || x.i % 5 == 0).Select(x => x.f).ToList();
-        sb.AppendLine(TablaClave(seleccion, clave, procesos));
+        sb.AppendLine(TablaClave(seleccion, clave, topPorHora));
         sb.AppendLine();
 
         // 8. Contexto de alertas
-        var alertas = eventos.Where(e => e.Length >= 5 && e[1] == "alerta").Take(5).ToList();
         if (alertas.Count > 0)
         {
-            sb.AppendLine("## Contexto de las alertas (30 s antes y 30 s después, cada 5 s)");
-            foreach (var a in alertas)
+            sb.AppendLine(L.T("## Contexto de las alertas (30 s antes y 30 s después, cada 5 s)", "## Alert context (30 s before and after, every 5 s)"));
+            for (int i = 0; i < alertas.Count; i++)
             {
-                var t = Fecha(a[0]);
-                if (!t.HasValue) continue;
-                var ventana = filas.Where(f => Fecha(f[0]) is DateTime h && Math.Abs((h - t.Value).TotalSeconds) <= 30)
-                    .Where((f, i) => i % 5 == 0).ToList();
                 sb.AppendLine();
-                sb.AppendLine($"### {a[0]} · {Recortar(a[4], 150)}");
+                sb.AppendLine($"### {alertas[i].Fila[0]} · {Recortar(alertas[i].Fila[4], 150)}");
                 sb.AppendLine();
-                sb.AppendLine(TablaClave(ventana, clave, procesos));
+                sb.AppendLine(TablaClave(ventanasCada5[i], clave, topPorHora));
             }
             sb.AppendLine();
         }
@@ -180,50 +168,187 @@ public static class Resumen
         return anonimizar ? Anonimizar(texto) : texto;
     }
 
-    /// <summary>Busca la sesión anterior a la actual y le genera el resumen si aún no lo tiene.</summary>
-    public static string? GenerarParaAnterior(string raiz, string carpetaActual, bool anonimizar)
+    /// <summary>Genera resumen.md de una carpeta de sesión si todavía no lo tiene. Nunca escribe en carpetas ajenas.</summary>
+    public static string? GenerarSiFalta(string carpeta, bool anonimizar)
     {
-        var anterior = Directory.EnumerateDirectories(raiz)
-            .Where(d => !string.Equals(Path.GetFullPath(d), Path.GetFullPath(carpetaActual), StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
-            .FirstOrDefault();
-        if (anterior is null || File.Exists(Path.Combine(anterior, "resumen.md"))) return null;
-        var ruta = Path.Combine(anterior, "resumen.md");
-        File.WriteAllText(ruta, Generar(anterior, anonimizar), new UTF8Encoding(false));
+        if (!Sesion.EsCarpetaSesion(carpeta, out _)) return null;
+        var ruta = Path.Combine(carpeta, "resumen.md");
+        if (File.Exists(ruta)) return null;
+        File.WriteAllText(ruta, Generar(carpeta, anonimizar), new UTF8Encoding(false));
         return ruta;
     }
 
-    private static string ComoTermino(DateTime? inicio, DateTime? ultima, bool finOrdenado,
+    private static void SeccionArranques(StringBuilder sb, List<string[]> eventos)
+    {
+        var sospechosos = eventos.Where(e => e[1] == "arranque-sospechoso")
+            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: g.Count(), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
+        sb.AppendLine(L.T("## Programas sin firma o desde carpetas inusuales", "## Unsigned programs or programs from unusual folders"));
+        sb.AppendLine();
+        var vigilado = eventos.Any(e => e[1] == "sesion" && e[4] == VigilanteArranques.MarcaActiva);
+        var sinVigilar = eventos.FirstOrDefault(e => e[1] == "sesion" && e[4].StartsWith("Vigilancia de arranques NO", StringComparison.Ordinal));
+        if (!vigilado)
+            sb.AppendLine(L.T("**No se vigilaron los arranques de programas en esta sesión**, así que no se puede saber si se abrió algo sospechoso.",
+                    "**Program starts were not monitored in this session**, so it is unknown whether anything suspicious ran.")
+                + (sinVigilar != null ? L.T(" Motivo: ", " Reason: ") + Recortar(sinVigilar[4], 200) : ""));
+        else if (sospechosos.Count == 0) sb.AppendLine(L.T("Ninguno.", "None."));
+        else
+        {
+            sb.AppendLine(L.T("| Programa | Veces | Primera vez | Detalle |", "| Program | Times | First seen | Details |"));
+            sb.AppendLine("| --- | --- | --- | --- |");
+            foreach (var s in sospechosos) sb.AppendLine($"| {s.Nombre} | {s.Veces} | {s.Primero} | {Recortar(s.Detalle, 160)} |");
+        }
+        sb.AppendLine();
+
+        var deducidos = eventos.Where(e => e[1] == "arranque-deducido")
+            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Veces: Repeticiones(eventos, g.Key, "arranque-deducido", g.Count()), Primero: g.First()[0], Detalle: g.First()[4])).ToList();
+        if (deducidos.Count > 0)
+        {
+            sb.AppendLine(L.T("### Programas breves identificados solo por su nombre", "### Short-lived programs identified only by name"));
+            sb.AppendLine();
+            sb.AppendLine(L.T("Se cerraron antes de leer su ruta; se supone cuál era por el nombre o por su proceso padre. Si el nombre imita a uno de Windows, la firma mostrada podría no ser la suya.",
+                "They exited before their path could be read; the file is assumed from the name or parent process. If the name imitates a Windows program, the signature shown may not be its own."));
+            sb.AppendLine();
+            sb.AppendLine(L.T("| Programa | Veces | Primera vez | Detalle |", "| Program | Times | First seen | Details |"));
+            sb.AppendLine("| --- | --- | --- | --- |");
+            foreach (var d in deducidos) sb.AppendLine($"| {d.Nombre} | {d.Veces} | {d.Primero} | {Recortar(d.Detalle, 200)} |");
+            sb.AppendLine();
+        }
+
+        var sinDatos = eventos.Where(e => e[1] == "arranque-sin-datos")
+            .GroupBy(e => e[2]).Select(g => (Nombre: g.Key, Total: g.Sum(VecesSinDatos), Primero: g.First()[0])).ToList();
+        if (sinDatos.Count > 0)
+        {
+            sb.AppendLine(L.T("### Programas que se cerraron antes de poder comprobarlos", "### Programs that exited before they could be checked"));
+            sb.AppendLine();
+            sb.AppendLine(L.T("No se pudo leer su ruta ni su firma. Casi siempre son ayudantes legítimos que duran milisegundos, pero un programa malicioso breve también saldría aquí.",
+                "Their path and signature could not be read. They are almost always legitimate helpers that last milliseconds, but a short-lived malicious program would also appear here."));
+            sb.AppendLine();
+            sb.AppendLine(L.T("| Programa | Arranques | Primera vez |", "| Program | Starts | First seen |"));
+            sb.AppendLine("| --- | --- | --- |");
+            foreach (var d in sinDatos.OrderByDescending(d => d.Total)) sb.AppendLine($"| {d.Nombre} | {d.Total} | {d.Primero} |");
+            sb.AppendLine();
+        }
+    }
+
+    /// <summary>Traduce las claves fijas de sesion.txt al idioma del informe.</summary>
+    private static string TraducirLineaSesion(string l)
+    {
+        if (!L.En) return l switch
+        {
+            "PawnIO: no" => "PawnIO: no instalado (sin temperatura, consumo ni voltaje de la CPU ni sensores de la placa)",
+            "PawnIO: sí" => "PawnIO: instalado",
+            "PawnIO: sí, sin lecturas" => "PawnIO: instalado, pero no dio lecturas de la CPU",
+            _ => l,
+        };
+        (string Es, string En)[] claves =
+        [
+            ("Caja negra del PC, versión ", "PC black box, version "),
+            ("Inicio: ", "Start: "),
+            ("Núcleos lógicos: ", "Logical cores: "),
+            ("Intervalo de muestreo: ", "Sample interval: "),
+            ("Hardware detectado:", "Detected hardware:"),
+            ("Sensores registrados: ", "Sensors logged: "),
+            ("Registro en marcha: ", "Recording since: "),
+        ];
+        if (l == "PawnIO: no" || l.StartsWith("PawnIO: no instalado")) return "PawnIO: not installed (no CPU temperature, power or voltage, no motherboard sensors)";
+        if (l == "PawnIO: sí" || l.StartsWith("PawnIO: instalado")) return "PawnIO: installed";
+        if (l == "PawnIO: sí, sin lecturas") return "PawnIO: installed, but gave no CPU readings";
+        foreach (var (es, en) in claves) if (l.StartsWith(es, StringComparison.Ordinal)) return en + l[es.Length..];
+        return l;
+    }
+
+    private static string ComoTermino(string carpeta, DateTime? inicio, DateTime? ultima, string? lineaFin,
         out List<(DateTime Hora, CatalogoEventos.Tipo Tipo, string Detalle)> relevantes)
     {
         relevantes = [];
-        if (!inicio.HasValue) return "No se puede saber: falta sesion.txt.";
+        if (!inicio.HasValue) return L.T("No se puede saber: falta sesion.txt.", "Cannot tell: sesion.txt is missing.");
 
-        // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente,
-        // por eso se busca desde el inicio de la sesión hasta unos minutos después del arranque actual.
-        var arranqueActual = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
-        var hasta = ultima.HasValue && ultima.Value > arranqueActual ? DateTime.Now : arranqueActual.AddMinutes(15);
+        // Cómo cerró la propia Caja negra: [ordenado], [hueco] (suspensión, hibernación, inicio rápido) o [rotacion].
+        // Las sesiones de versiones anteriores solo tienen "Fin: … (el servicio se detuvo de forma ordenada)".
+        string? cierre = null;
+        if (lineaFin != null)
+        {
+            var m = Regex.Match(lineaFin, @"\[(\w+)\]");
+            cierre = m.Success ? m.Groups[1].Value : "ordenado";
+        }
+
+        // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente: se busca desde el
+        // inicio de la sesión hasta 15 minutos después de que empezara la sesión siguiente (o hasta ahora).
+        var siguiente = SiguienteInicio(carpeta);
+        // Si la sesión cerró por suspensión o rotación no hubo reinicio en medio: lo de después es de la sesión siguiente.
+        var hasta = !siguiente.HasValue ? DateTime.Now
+            : cierre is "hueco" or "rotacion" ? siguiente.Value : siguiente.Value.AddMinutes(15);
+        if (hasta > DateTime.Now) hasta = DateTime.Now;
         var todos = CatalogoEventos.Leer(inicio.Value, hasta);
-        int[] idsCierre = [1074, 6006, 6008, 41, 1001, 13];
-        relevantes = todos.Where(e => idsCierre.Contains(e.Tipo.Id) && (!ultima.HasValue || e.Hora >= ultima.Value.AddMinutes(-10))).ToList();
+        static bool EsCierre(CatalogoEventos.Tipo t) =>
+            t.Proveedor.Contains("Kernel-Power") && t.Id is 41 or 42 or 107
+            || t.Proveedor.Contains("Kernel-General") && t.Id == 13
+            || t.Proveedor == "User32" && t.Id == 1074
+            || t.Proveedor == "EventLog" && t.Id is 6006 or 6008
+            || t.Id == 1001 && t.Proveedor.Contains("BugCheck")
+            || t.Proveedor == "volmgr" && t.Id is 161 or 162;
+        relevantes = todos.Where(e => EsCierre(e.Tipo) && (!ultima.HasValue || e.Hora >= ultima.Value.AddMinutes(-10))).ToList();
 
         var bsod = relevantes.FirstOrDefault(e => e.Tipo.Id == 1001);
-        if (bsod.Tipo != null) return $"**Pantallazo azul.** {Recortar(bsod.Detalle, 300)}";
-        if (relevantes.Any(e => e.Tipo.Id is 41 or 6008))
-            return "**Apagado inesperado**: corte de energía, botón de encendido mantenido o el PC se colgó. Windows no pudo cerrarse bien.";
+        if (bsod.Tipo != null) return L.T($"**Pantallazo azul.** {Recortar(bsod.Detalle, 300)}", $"**Blue screen (BSOD).** {Recortar(bsod.Detalle, 300)}");
+
+        var kp41 = relevantes.FirstOrDefault(e => e.Tipo.Id == 41);
+        if (kp41.Tipo != null)
+        {
+            var bug = Regex.Match(kp41.Detalle, @"BugcheckCode=0x([0-9A-Fa-f]+)");
+            if (bug.Success && bug.Groups[1].Value.TrimStart('0').Length > 0)
+                return L.T($"**Pantallazo azul** (código 0x{bug.Groups[1].Value}). Windows se reinició sin cerrarse bien.",
+                    $"**Blue screen (BSOD)** (code 0x{bug.Groups[1].Value}). Windows restarted without shutting down cleanly.");
+            var boton = Regex.Match(kp41.Detalle, @"PowerButtonTimestamp=(\d+)");
+            if (boton.Success && boton.Groups[1].Value != "0")
+                return L.T("**Apagado forzado con el botón de encendido** (mantenido pulsado). Windows no pudo cerrarse bien.",
+                    "**Forced shutdown with the power button** (held down). Windows could not shut down cleanly.");
+            return L.T("**Apagado inesperado**: corte de energía, la fuente se apagó o el PC se colgó del todo. Windows no pudo cerrarse bien ni dejar un pantallazo azul.",
+                "**Unexpected shutdown**: power loss, the PSU shut off or the PC froze completely. Windows could not shut down cleanly or record a blue screen.");
+        }
+        if (relevantes.Any(e => e.Tipo.Id == 6008))
+            return L.T("**Apagado inesperado**: Windows no pudo cerrarse bien.", "**Unexpected shutdown**: Windows could not shut down cleanly.");
+
+        if (cierre == "hueco")
+            return L.T("**El PC se suspendió, hibernó o se apagó con el \"inicio rápido\" de Windows.** La grabación siguió en la sesión siguiente.",
+                "**The PC went to sleep, hibernated or was shut down with Windows Fast Startup.** Recording continued in the next session.");
         var pedido = relevantes.LastOrDefault(e => e.Tipo.Id == 1074);
-        if (pedido.Tipo != null) return $"**Apagado o reinicio normal**, solicitado así: {Recortar(pedido.Detalle, 300)}";
-        if (finOrdenado) return "**El servicio se detuvo de forma ordenada** (apagado normal o detenido a mano).";
-        return "**No se pudo determinar.** No hay eventos de cierre de Windows ni cierre ordenado del servicio; puede que Windows no haya registrado el apagado o que falten permisos para leer el registro.";
+        if (pedido.Tipo != null) return L.T($"**Apagado o reinicio normal**, solicitado así: {Recortar(pedido.Detalle, 300)}",
+            $"**Normal shutdown or restart**, requested like this: {Recortar(pedido.Detalle, 300)}");
+        if (cierre == "rotacion")
+            return L.T("**El PC seguía encendido**: la sesión se cerró al cumplir su duración máxima y la grabación siguió en la siguiente.",
+                "**The PC was still on**: the session was closed at its maximum length and recording continued in the next one.");
+        if (cierre == "ordenado") return L.T("**El servicio se detuvo de forma ordenada** (apagado normal o detenido a mano).",
+            "**The service stopped cleanly** (normal shutdown or stopped manually).");
+        return L.T("**No se pudo determinar.** No hay eventos de cierre de Windows ni cierre ordenado del servicio; puede que Windows no haya registrado el apagado o que falten permisos para leer el registro.",
+            "**Could not be determined.** There are no Windows shutdown events and the service did not stop cleanly; Windows may not have logged the shutdown, or there is no permission to read the event log.");
     }
 
-    private static string TablaProcesos(List<string[]> procesos)
+    /// <summary>Hora de inicio de la sesión que sigue a esta (por el nombre de las carpetas hermanas).</summary>
+    private static DateTime? SiguienteInicio(string carpeta)
     {
-        if (procesos.Count < 2) return "Sin datos de procesos.";
-        var cab = procesos[0];
-        var stats = new Dictionary<(string Recurso, string Nombre), (int Segundos, double Max)>();
-        foreach (var fila in procesos.Skip(1))
+        try
         {
+            var raiz = Path.GetDirectoryName(Path.GetFullPath(carpeta))!;
+            var nombre = Path.GetFileName(carpeta);
+            var sig = Sesion.Sesiones(raiz).Select(Path.GetFileName).FirstOrDefault(n => string.CompareOrdinal(n, nombre) > 0);
+            return sig != null && DateTime.TryParseExact(sig, Sesion.FormatoCarpeta, Inv, DateTimeStyles.None, out var d) ? d : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Recorre procesos.csv una vez: acumula el top por recurso y guarda el proceso nº 1 de las horas pedidas.</summary>
+    private static (string Tabla, Dictionary<string, (string Cpu, string Gpu)> Top) LeerProcesos(string ruta, HashSet<string> horas)
+    {
+        var top = new Dictionary<string, (string, string)>();
+        var stats = new Dictionary<(string Recurso, string Nombre), (int Segundos, double Max)>();
+        string[]? cab = null;
+        int iCpu = -1, iGpu = -1;
+        foreach (var fila in Csv.Leer(ruta))
+        {
+            if (cab is null) { cab = fila; iCpu = Array.IndexOf(cab, "cpu_1 [%]"); iGpu = Array.IndexOf(cab, "gpu_1 [%]"); continue; }
+            if (horas.Contains(fila[0]))
+                top[fila[0]] = (iCpu > 0 && iCpu < fila.Length ? fila[iCpu] : "", iGpu > 0 && iGpu < fila.Length ? fila[iGpu] : "");
             for (int c = 1; c < Math.Min(cab.Length, fila.Length); c++)
             {
                 if (string.IsNullOrEmpty(fila[c])) continue;
@@ -235,8 +360,9 @@ public static class Resumen
                 stats[k] = (s.Segundos + 1, Math.Max(s.Max, valor));
             }
         }
+        if (stats.Count == 0) return (L.T("Sin datos de procesos.", "No process data."), top);
         var sb = new StringBuilder();
-        sb.AppendLine("| Recurso | Proceso | Segundos en el top | Pico |");
+        sb.AppendLine(L.T("| Recurso | Proceso | Segundos en el top | Pico |", "| Resource | Process | Seconds in top | Peak |"));
         sb.AppendLine("| --- | --- | --- | --- |");
         foreach (var recurso in new[] { "CPU", "GPU", "RAM" })
         {
@@ -244,7 +370,7 @@ public static class Resumen
             foreach (var kv in stats.Where(kv => kv.Key.Recurso == recurso).OrderByDescending(kv => kv.Value.Segundos).ThenByDescending(kv => kv.Value.Max).Take(5))
                 sb.AppendLine($"| {recurso} | {kv.Key.Nombre} | {kv.Value.Segundos} | {F(kv.Value.Max)}{unidad} |");
         }
-        return sb.ToString().TrimEnd();
+        return (sb.ToString().TrimEnd(), top);
     }
 
     /// <summary>"chrome.exe (1234) 12.5%" → ("chrome.exe", 12.5)</summary>
@@ -258,63 +384,63 @@ public static class Resumen
         return (nombre, double.TryParse(num, NumberStyles.Float, Inv, out var v) ? v : 0);
     }
 
-    private static List<(string Etiqueta, int Indice)> IndicesClave(string[] cabecera, List<string[]> filas)
+    private static List<(string Etiqueta, int Indice)> IndicesClave(string[] cabecera, List<Stat> stats)
     {
-        // Con gráfica integrada y dedicada hay "GPU ·" y "GPU2 ·": la principal es la que más consume.
-        var gpu = GpuPrincipal(cabecera, filas);
+        // Con gráfica integrada y dedicada hay "GPU ·" y "GPU2 ·": la principal es la que más trabaja.
+        var gpu = GpuPrincipal(cabecera, stats);
         var lista = new List<(string, int)>();
-        foreach (var (etiqueta, coincide) in ColumnasClave)
+        foreach (var (etiqueta, opciones) in ColumnasClave)
         {
-            var i = Array.FindIndex(cabecera, n => coincide(n) && (gpu is null || !n.StartsWith("GPU", StringComparison.Ordinal) || n.StartsWith(gpu + " ·", StringComparison.Ordinal)));
-            if (i > 0) lista.Add((etiqueta, i));
+            foreach (var coincide in opciones)
+            {
+                var i = Array.FindIndex(cabecera, n => coincide(n) && (gpu is null || !n.StartsWith("GPU", StringComparison.Ordinal) || n.StartsWith(gpu + " ·", StringComparison.Ordinal)));
+                if (i > 0) { lista.Add((etiqueta, i)); break; }
+            }
         }
         return lista;
     }
 
-    private static string? GpuPrincipal(string[] cabecera, List<string[]> filas)
+    /// <summary>La gráfica principal: la de más consumo máximo (W); si ninguna da vatios, la de más carga.</summary>
+    private static string? GpuPrincipal(string[] cabecera, List<Stat> stats)
     {
         var prefijos = cabecera.Where(n => n.StartsWith("GPU", StringComparison.Ordinal) && n.Contains(" ·"))
             .Select(n => n[..n.IndexOf(" ·", StringComparison.Ordinal)]).Distinct().ToList();
         if (prefijos.Count <= 1) return prefijos.FirstOrDefault();
-        double Puntos(string p)
+        double Max(string p, Func<string, bool> col)
         {
-            double max = -1;
-            for (int c = 0; c < cabecera.Length; c++)
-            {
-                if (!cabecera[c].StartsWith(p + " ·", StringComparison.Ordinal)) continue;
-                var peso = cabecera[c].EndsWith("[W]") ? 1000 : cabecera[c].Contains("GPU Core [°C]") ? 1 : 0;
-                if (peso == 0) continue;
-                foreach (var f in filas)
-                    if (c < f.Length && Numero(f[c]) is double v) max = Math.Max(max, v * peso);
-            }
-            return max;
+            double m = -1;
+            for (int c = 1; c < cabecera.Length; c++)
+                if (cabecera[c].StartsWith(p + " ·", StringComparison.Ordinal) && col(cabecera[c]) && stats[c].N > 0) m = Math.Max(m, stats[c].Max);
+            return m;
         }
-        return prefijos.OrderByDescending(Puntos).First();
+        return prefijos
+            .OrderByDescending(p => Max(p, n => n.EndsWith("[W]")))
+            .ThenByDescending(p => Max(p, n => n.EndsWith("[%]") && (n.Contains("GPU Core") || n.Contains("D3D 3D"))))
+            .First();
     }
 
-    private static string TablaClave(List<string[]> filas, List<(string Etiqueta, int Indice)> clave, List<string[]> procesos)
+    private static string TablaClave(List<string[]> filas, List<(string Etiqueta, int Indice)> clave, Dictionary<string, (string Cpu, string Gpu)> top)
     {
-        if (filas.Count == 0) return "Sin muestras en este tramo.";
-        // El proceso que más CPU y GPU usaba en cada segundo, para saber quién provocaba qué.
-        var topPorHora = new Dictionary<string, (string Cpu, string Gpu)>();
-        if (procesos.Count > 1)
-        {
-            var cab = procesos[0];
-            int iCpu = Array.IndexOf(cab, "cpu_1 [%]"), iGpu = Array.IndexOf(cab, "gpu_1 [%]");
-            foreach (var f in procesos.Skip(1))
-                topPorHora[f[0]] = (iCpu > 0 && iCpu < f.Length ? f[iCpu] : "", iGpu > 0 && iGpu < f.Length ? f[iGpu] : "");
-        }
+        if (filas.Count == 0) return L.T("Sin muestras en este tramo.", "No samples in this period.");
         var sb = new StringBuilder();
-        sb.AppendLine("| Hora | " + string.Join(" | ", clave.Select(c => c.Etiqueta)) + " | Top CPU | Top GPU |");
+        sb.AppendLine(L.T("| Hora | ", "| Time | ") + string.Join(" | ", clave.Select(c => EtiquetaClave(c.Etiqueta))) + " | Top CPU | Top GPU |");
         sb.AppendLine("| --- | " + string.Join(" | ", clave.Select(_ => "---")) + " | --- | --- |");
         foreach (var f in filas)
         {
-            var top = topPorHora.GetValueOrDefault(f[0]);
+            var t = top.GetValueOrDefault(f[0]);
             var hora = f[0].Length >= 19 ? f[0][11..] : f[0];
-            sb.AppendLine($"| {hora} | " + string.Join(" | ", clave.Select(c => f[c.Indice])) + $" | {top.Cpu} | {top.Gpu} |");
+            sb.AppendLine($"| {hora} | " + string.Join(" | ", clave.Select(c => f[c.Indice])) + $" | {t.Cpu} | {t.Gpu} |");
         }
         return sb.ToString().TrimEnd();
     }
+
+    private static string EtiquetaClave(string e) => L.En ? e : e switch
+    {
+        "GPU hotspot °C" => "GPU punto caliente °C",
+        "Disk °C" => "Disco °C",
+        "Battery %" => "Batería %",
+        _ => e,
+    };
 
     private static string Anonimizar(string texto)
     {
@@ -322,8 +448,7 @@ public static class Resumen
         var equipo = Environment.MachineName;
         var perfil = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(perfil)) texto = texto.Replace(perfil, @"C:\Users\<usuario>", StringComparison.OrdinalIgnoreCase);
-        texto = System.Text.RegularExpressions.Regex.Replace(texto, @"C:\\Users\\[^\\;|\r\n]+", @"C:\Users\<usuario>",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        texto = Regex.Replace(texto, @"C:\\Users\\[^\\;|\r\n]+", @"C:\Users\<usuario>", RegexOptions.IgnoreCase);
         // Como servicio, el usuario es SYSTEM: reemplazarlo estropearía "System" y "System32".
         var cuentasDelSistema = new[] { "SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE" };
         bool esSistema = cuentasDelSistema.Contains(usuario, StringComparer.OrdinalIgnoreCase) || usuario.EndsWith('$');
@@ -336,9 +461,9 @@ public static class Resumen
     private static int Repeticiones(List<string[]> eventos, string nombre, string tipo, int porDefecto)
     {
         int total = 0;
-        foreach (var e in eventos.Where(e => e.Length >= 5 && e[1] == "arranque-repeticiones" && e[2] == nombre && e[4].Contains("(" + tipo + ")")))
+        foreach (var e in eventos.Where(e => e[1] == "arranque-repeticiones" && e[2] == nombre && e[4].Contains("(" + tipo + ")")))
         {
-            var m = System.Text.RegularExpressions.Regex.Match(e[4], @"^(\d+) arranques");
+            var m = Regex.Match(e[4], @"^(\d+) (arranques|starts)");
             if (m.Success) total += int.Parse(m.Groups[1].Value, Inv);
         }
         return total > 0 ? total : porDefecto;
@@ -346,16 +471,16 @@ public static class Resumen
 
     private static int VecesSinDatos(string[] e)
     {
-        var m = System.Text.RegularExpressions.Regex.Match(e[4], @"; (\d+) arranques así");
+        var m = Regex.Match(e[4], @"; (\d+) (arranques así|starts like this)");
         return m.Success ? int.Parse(m.Groups[1].Value, Inv) : 1;
     }
 
     private static string Etiqueta(string tipo) => tipo switch
     {
         "evento" => "Windows",
-        "alerta" => "ALERTA",
-        "alerta-fin" => "fin de alerta",
-        "arranque-sospechoso" => "ARRANQUE SOSPECHOSO",
+        "alerta" => L.T("ALERTA", "ALERT"),
+        "alerta-fin" => L.T("fin de alerta", "alert ended"),
+        "arranque-sospechoso" => L.T("ARRANQUE SOSPECHOSO", "SUSPICIOUS START"),
         _ => tipo,
     };
 

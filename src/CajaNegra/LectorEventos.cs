@@ -6,6 +6,7 @@ namespace CajaNegra;
 public sealed class LectorEventos(Bitacora bitacora, ILogger<LectorEventos> log) : IDisposable
 {
     private readonly List<EventLogWatcher> _vigilantes = [];
+    private readonly Dictionary<string, (DateTime Ultimo, int Callados)> _repetidos = [];
 
     public void Iniciar()
     {
@@ -20,7 +21,7 @@ public sealed class LectorEventos(Bitacora bitacora, ILogger<LectorEventos> log)
             }
             catch (Exception e)
             {
-                log.LogWarning(e, "No se pudo vigilar el registro {Registro}", registro);
+                log.LogWarning(e, L.T("No se pudo vigilar el registro {Registro}", "Could not watch the {Registro} log"), registro);
             }
         }
     }
@@ -33,7 +34,20 @@ public sealed class LectorEventos(Bitacora bitacora, ILogger<LectorEventos> log)
             if (r is null) return;
             var tipo = CatalogoEventos.Buscar(registro, r.ProviderName, r.Id);
             if (tipo is null) return;
-            bitacora.Anotar(r.TimeCreated ?? DateTime.Now, "evento", tipo.Nombre, $"{r.ProviderName} {r.Id}", CatalogoEventos.Describir(r));
+            var hora = r.TimeCreated ?? DateTime.Now;
+            var clave = $"{r.ProviderName} {r.Id}";
+            // El mismo evento repetido (un disco que falla, un WHEA corregido) se anota como mucho una vez por minuto.
+            int callados;
+            lock (_repetidos)
+            {
+                var (ultimo, c) = _repetidos.GetValueOrDefault(clave);
+                if (ultimo != default && (hora - ultimo).TotalSeconds < 60) { _repetidos[clave] = (ultimo, c + 1); return; }
+                _repetidos[clave] = (hora, 0);
+                callados = c;
+            }
+            var detalle = CatalogoEventos.Describir(r);
+            if (callados > 0) detalle = L.T($"(+{callados} repeticiones en el minuto anterior) ", $"(+{callados} repeats in the previous minute) ") + detalle;
+            bitacora.Anotar(hora, "evento", tipo.Nombre, clave, detalle);
         }
         catch (Exception ex)
         {

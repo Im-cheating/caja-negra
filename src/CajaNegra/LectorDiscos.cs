@@ -17,6 +17,8 @@ public sealed class LectorDiscos : IDisposable
     public sealed record Disco(int Numero, string Nombre)
     {
         public string Letras { get; set; } = "";
+        /// <summary>"SSD", "HDD" o vacío si Windows no lo sabe.</summary>
+        public string Tipo { get; set; } = "";
     }
 
     private readonly ILogger _log;
@@ -35,11 +37,15 @@ public sealed class LectorDiscos : IDisposable
         try
         {
             using var buscador = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
-                "SELECT DeviceId, FriendlyName FROM MSFT_PhysicalDisk");
+                "SELECT DeviceId, FriendlyName, MediaType FROM MSFT_PhysicalDisk");
             foreach (ManagementObject d in buscador.Get())
                 using (d)
                     if (int.TryParse(d["DeviceId"]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n))
-                        discos.Add(new Disco(n, d["FriendlyName"]?.ToString() ?? $"Disco {n}"));
+                    {
+                        // MediaType: 3 = HDD, 4 = SSD, 0 = sin especificar.
+                        var tipo = Convert.ToInt32(d["MediaType"] ?? 0, CultureInfo.InvariantCulture) switch { 3 => "HDD", 4 => "SSD", _ => "" };
+                        discos.Add(new Disco(n, d["FriendlyName"]?.ToString() ?? $"Disk {n}") { Tipo = tipo });
+                    }
         }
         catch (Exception e)
         {

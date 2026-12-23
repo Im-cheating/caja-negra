@@ -5,32 +5,53 @@ namespace CajaNegra;
 /// <summary>Qué eventos de Windows importan y cómo se llaman en el informe.</summary>
 public static class CatalogoEventos
 {
-    public sealed record Tipo(string Registro, string Proveedor, int Id, string Nombre);
+    /// <summary>Un tipo de evento. Proveedor admite alternativas separadas por "|" (el nombre cambia entre versiones de Windows).</summary>
+    public sealed record Tipo(string Registro, string Proveedor, int Id, string Es, string En)
+    {
+        public string Nombre => L.T(Es, En);
+    }
 
     public static readonly Tipo[] Todos =
     [
-        new("System", "Microsoft-Windows-Kernel-General", 12, "Windows arrancó"),
-        new("System", "Microsoft-Windows-Kernel-General", 13, "Windows se apagó"),
-        new("System", "User32", 1074, "Apagado o reinicio solicitado"),
-        new("System", "EventLog", 6006, "Apagado limpio (registro detenido)"),
-        new("System", "EventLog", 6008, "El apagado anterior fue inesperado"),
-        new("System", "Microsoft-Windows-Kernel-Power", 41, "Reinicio sin apagado limpio (corte de energía o cuelgue)"),
-        new("System", "Microsoft-Windows-Kernel-Power", 42, "Entrando en suspensión"),
-        new("System", "Microsoft-Windows-Kernel-Power", 107, "Reanudación desde suspensión"),
-        new("System", "Microsoft-Windows-Power-Troubleshooter", 1, "Salió de suspensión"),
-        new("System", "Microsoft-Windows-WER-SystemErrorReporting", 1001, "Pantallazo azul"),
-        new("System", "Microsoft-Windows-WHEA-Logger", 17, "Error de hardware corregido (WHEA)"),
-        new("System", "Microsoft-Windows-WHEA-Logger", 18, "Error de hardware grave (WHEA)"),
-        new("System", "Microsoft-Windows-WHEA-Logger", 19, "Error de hardware corregido (WHEA)"),
-        new("System", "Microsoft-Windows-WHEA-Logger", 47, "Error de hardware corregido (WHEA)"),
-        new("System", "Display", 4101, "Reinicio del driver de la GPU"),
-        new("Application", "Application Error", 1000, "Programa se cerró con error"),
-        new("Application", "Application Hang", 1002, "Programa colgado"),
+        new("System", "Microsoft-Windows-Kernel-General", 12, "Windows arrancó", "Windows started"),
+        new("System", "Microsoft-Windows-Kernel-General", 13, "Windows se apagó", "Windows shut down"),
+        new("System", "User32", 1074, "Apagado o reinicio solicitado", "Shutdown or restart requested"),
+        new("System", "EventLog", 6006, "Apagado limpio (registro detenido)", "Clean shutdown (event log stopped)"),
+        new("System", "EventLog", 6008, "El apagado anterior fue inesperado", "The previous shutdown was unexpected"),
+        new("System", "Microsoft-Windows-Kernel-Power", 41, "Reinicio sin apagado limpio", "Restart without a clean shutdown"),
+        new("System", "Microsoft-Windows-Kernel-Power", 42, "Entrando en suspensión", "Entering sleep"),
+        new("System", "Microsoft-Windows-Kernel-Power", 107, "Reanudación desde suspensión", "Resumed from sleep"),
+        new("System", "Microsoft-Windows-Power-Troubleshooter", 1, "Salió de suspensión", "Woke from sleep"),
+        new("System", "Microsoft-Windows-WER-SystemErrorReporting|BugCheck", 1001, "Pantallazo azul", "Blue screen (BSOD)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 1, "Error de hardware (WHEA)", "Hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 17, "Error de hardware corregido (WHEA)", "Corrected hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 18, "Error de hardware grave (WHEA)", "Fatal hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 19, "Error de hardware corregido (WHEA)", "Corrected hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 20, "Error de hardware grave (WHEA)", "Fatal hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 46, "Error de hardware grave (WHEA)", "Fatal hardware error (WHEA)"),
+        new("System", "Microsoft-Windows-WHEA-Logger", 47, "Error de hardware corregido (WHEA)", "Corrected hardware error (WHEA)"),
+        new("System", "Display", 4101, "Reinicio del driver de la GPU", "GPU driver reset (TDR)"),
+        new("System", "nvlddmkm", 13, "Error del driver de NVIDIA", "NVIDIA driver error"),
+        new("System", "nvlddmkm", 14, "Error del driver de NVIDIA", "NVIDIA driver error"),
+        new("System", "nvlddmkm", 153, "La GPU NVIDIA dejó de responder y se reinició", "NVIDIA GPU stopped responding and was reset"),
+        new("System", "disk", 7, "Bloque defectuoso en un disco", "Bad block on a disk"),
+        new("System", "disk", 11, "Error del controlador de disco", "Disk controller error"),
+        new("System", "disk", 51, "Error de paginación en un disco", "Paging error on a disk"),
+        new("System", "disk", 153, "Operación de disco reintentada", "Disk I/O operation retried"),
+        new("System", "stornvme|storahci", 11, "Error del controlador de almacenamiento", "Storage controller error"),
+        new("System", "stornvme|storahci", 129, "El disco dejó de responder y se reinició", "Disk stopped responding and was reset"),
+        new("System", "Ntfs|Microsoft-Windows-Ntfs", 55, "Sistema de archivos dañado", "File system corruption"),
+        new("System", "volmgr", 161, "No se pudo crear el volcado de memoria", "Crash dump could not be created"),
+        new("System", "volmgr", 162, "Volcado de memoria creado", "Crash dump created"),
+        new("System", "Microsoft-Windows-Kernel-Processor-Power", 37, "La CPU va más lenta por límite del firmware (calor o energía)", "CPU slowed down by firmware limit (heat or power)"),
+        new("System", "Microsoft-Windows-Resource-Exhaustion-Detector", 2004, "Memoria casi agotada", "Low virtual memory"),
+        new("Application", "Application Error", 1000, "Programa se cerró con error", "Program crashed"),
+        new("Application", "Application Hang", 1002, "Programa colgado", "Program hung"),
     ];
 
     public static Tipo? Buscar(string registro, string? proveedor, int id) =>
         Todos.FirstOrDefault(t => t.Registro == registro && t.Id == id
-            && string.Equals(t.Proveedor, proveedor, StringComparison.OrdinalIgnoreCase));
+            && t.Proveedor.Split('|').Any(p => string.Equals(p, proveedor, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>XPath para un registro, opcionalmente limitado a un rango de tiempo (UTC).</summary>
     public static string Consulta(string registro, DateTime? desdeUtc = null, DateTime? hastaUtc = null)
@@ -46,6 +67,15 @@ public static class CatalogoEventos
 
     public static string Describir(EventRecord r)
     {
+        // Kernel-Power 41: el texto de Windows es genérico; los datos dicen la causa probable.
+        if (r.Id == 41 && string.Equals(r.ProviderName, "Microsoft-Windows-Kernel-Power", StringComparison.OrdinalIgnoreCase))
+        {
+            var d = Datos(r);
+            var bug = ConvertirNumero(d.GetValueOrDefault("BugcheckCode"));
+            var boton = ConvertirNumero(d.GetValueOrDefault("PowerButtonTimestamp"));
+            var dormido = d.GetValueOrDefault("SleepInProgress");
+            return $"BugcheckCode=0x{bug:X}; PowerButtonTimestamp={boton}; SleepInProgress={dormido ?? "?"}";
+        }
         try
         {
             var texto = r.FormatDescription();
@@ -58,6 +88,25 @@ public static class CatalogoEventos
         }
         catch { return ""; }
     }
+
+    /// <summary>Los campos con nombre del evento (EventData/Data Name=…).</summary>
+    public static Dictionary<string, string> Datos(EventRecord r)
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var xml = System.Xml.Linq.XDocument.Parse(r.ToXml());
+            foreach (var e in xml.Descendants().Where(e => e.Name.LocalName == "Data"))
+                if (e.Attribute("Name")?.Value is string n) d[n] = e.Value;
+        }
+        catch { }
+        return d;
+    }
+
+    public static ulong ConvertirNumero(string? s) =>
+        s is null ? 0 : s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? (ulong.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out var h) ? h : 0)
+            : (ulong.TryParse(s, out var v) ? v : 0);
 
     /// <summary>Lee los eventos ya guardados entre dos instantes (para saber cómo terminó una sesión).</summary>
     public static List<(DateTime Hora, Tipo Tipo, string Detalle)> Leer(DateTime desdeLocal, DateTime hastaLocal)
