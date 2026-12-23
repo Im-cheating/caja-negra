@@ -1,5 +1,9 @@
 # Caja negra del PC
 
+**¿Por qué se reinició o se apagó solo mi PC? ¿Qué programa puso la gráfica al 100 %? ¿Qué pasó antes del pantallazo azul?** La Caja negra lo graba todo para que puedas saberlo. Gratis y de código abierto.
+
+[**⬇ Descargar la última versión**](../../releases/latest) · [English](README.md)
+
 Un registrador para Windows que guarda **cada segundo** qué hace tu PC: temperaturas, uso de la gráfica, la CPU, la RAM y los discos, consumo, qué programas gastan más y cuáles se abren, y los eventos importantes de Windows (apagados, pantallazos azules, errores de hardware, cuelgues).
 
 Si el PC se reinicia solo, se apaga, se cuelga o algo se pone al 100 % sin motivo, al volver a encenderlo tienes un **`resumen.md`** con cómo terminó la sesión, los máximos de cada componente, las alertas y los últimos 2 minutos segundo a segundo. Está pensado para leerlo tú o pegárselo a una IA.
