@@ -51,4 +51,5 @@ builder.Services.AddSingleton<Alertas>();
 builder.Services.AddHostedService<Registrador>();
 
 builder.Build().Run();
-return 0;
+// Si el registro cayó por un error, código 1 (como servicio ya terminó antes con Environment.Exit(1)).
+return Registrador.Fallo ? 1 : 0;

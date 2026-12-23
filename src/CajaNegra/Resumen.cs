@@ -275,10 +275,7 @@ public static class Resumen
         // Los eventos de un apagado brusco (41, 6008, 1001) se escriben en el arranque siguiente: se busca desde el
         // inicio de la sesión hasta 15 minutos después de que empezara la sesión siguiente (o hasta ahora).
         var siguiente = SiguienteInicio(carpeta);
-        // Si la sesión cerró por suspensión o rotación no hubo reinicio en medio: lo de después es de la sesión siguiente.
-        var hasta = !siguiente.HasValue ? DateTime.Now
-            : cierre is "hueco" or "rotacion" ? siguiente.Value : siguiente.Value.AddMinutes(15);
-        if (hasta > DateTime.Now) hasta = DateTime.Now;
+        var hasta = VentanaHasta(cierre, siguiente, DateTime.Now);
         var todos = CatalogoEventos.Leer(inicio.Value, hasta);
         static bool EsCierre(CatalogoEventos.Tipo t) =>
             t.Proveedor.Contains("Kernel-Power") && t.Id is 41 or 42 or 107
@@ -318,10 +315,26 @@ public static class Resumen
         if (cierre == "rotacion")
             return L.T("**El PC seguía encendido**: la sesión se cerró al cumplir su duración máxima y la grabación siguió en la siguiente.",
                 "**The PC was still on**: the session was closed at its maximum length and recording continued in the next one.");
+        if (cierre == "error")
+            return L.T($"**La Caja negra se cerró por un error** y Windows la reinició. {Recortar(lineaFin ?? "", 300)}",
+                $"**Caja negra stopped because of an error** and Windows restarted it. {Recortar(lineaFin ?? "", 300)}");
         if (cierre == "ordenado") return L.T("**El servicio se detuvo de forma ordenada** (apagado normal o detenido a mano).",
             "**The service stopped cleanly** (normal shutdown or stopped manually).");
         return L.T("**No se pudo determinar.** No hay eventos de cierre de Windows ni cierre ordenado del servicio; puede que Windows no haya registrado el apagado o que falten permisos para leer el registro.",
             "**Could not be determined.** There are no Windows shutdown events and the service did not stop cleanly; Windows may not have logged the shutdown, or there is no permission to read the event log.");
+    }
+
+    /// <summary>
+    /// Hasta cuándo buscar eventos de cierre. Solo si la sesión no llegó a cerrarse (cierre null: apagón, cuelgue,
+    /// pantallazo azul) se mira 15 min después del arranque siguiente, porque Windows anota el 41, el 6008 y el 1001 al
+    /// volver a arrancar. Si la Caja negra cerró la sesión (ordenado, hueco, rotacion, error), lo de después es de la
+    /// sesión siguiente: un pantallazo azul justo tras actualizar el servicio no se atribuye a la anterior.
+    /// </summary>
+    internal static DateTime VentanaHasta(string? cierre, DateTime? siguiente, DateTime ahora)
+    {
+        if (!siguiente.HasValue) return ahora;
+        var hasta = cierre is null ? siguiente.Value.AddMinutes(15) : siguiente.Value;
+        return hasta > ahora ? ahora : hasta;
     }
 
     /// <summary>Hora de inicio de la sesión que sigue a esta (por el nombre de las carpetas hermanas).</summary>

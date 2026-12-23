@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pruebas de la lógica que no depende de Windows. Se ejecutan en cualquier sistema con el SDK de .NET 8:
+       "dotnet run (en la carpeta pruebas)" -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/CajaNegra/Resumen.cs;../src/CajaNegra/Csv.cs;../src/CajaNegra/CatalogoEventos.cs;../src/CajaNegra/VigilanteArranques.cs;../src/CajaNegra/Bitacora.cs;../src/CajaNegra/Firma.cs;../src/CajaNegra/EscritorCsv.cs;../src/CajaNegra/Sesion.cs;../src/CajaNegra/Opciones.cs;../src/CajaNegra/Idioma.cs;../src/CajaNegra/Planificador.cs" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="8.0.2" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.1" />
+    <PackageReference Include="System.Management" Version="10.0.2" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="8.0.1" />
+  </ItemGroup>
+</Project>

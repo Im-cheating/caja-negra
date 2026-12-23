@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Options;
@@ -27,48 +27,76 @@ public sealed class Registrador(
     private EscritorCsv? _csvSensores;
     private EscritorCsv? _csvProcesos;
 
+    /// <summary>true si el servicio cayó por un error: Program.cs termina con código 1.</summary>
+    public static bool Fallo { get; private set; }
+
+    /// <summary>
+    /// Reloj para medir huecos e intervalos. Environment.TickCount64 (GetTickCount64) no cambia con la hora
+    /// local (cambio de horario, reloj adelantado o atrasado) y sí cuenta el tiempo en suspensión e hibernación.
+    /// DateTime.Now se usa solo para lo que se escribe.
+    /// </summary>
+    private static long Reloj() => Environment.TickCount64;
+
+    private long _inicioSesionMs;
+    private bool _sinSesion;          // la sesión nueva no se pudo abrir: se reintenta
+    private long _ultimoReintentoMs;
+
     protected override async Task ExecuteAsync(CancellationToken parar)
     {
         var op = opciones.Value;
-        sensores.Abrir();
-        eventos.Iniciar();
-        if (op.RegistrarArranques) arranques.Iniciar();
-        procesos.Medir(); // primera lectura: solo fija la referencia para calcular porcentajes
-        AbrirArchivosSesion(primera: true);
-
-        using var reloj = new PeriodicTimer(TimeSpan.FromMilliseconds(Math.Max(250, op.IntervaloMs)));
-        var ultimaMuestra = DateTime.Now;
-        var ultimaComprobacionDisco = DateTime.MinValue;
-        bool sinEspacio = false;
+        string claveFin = "ordenado";
         string motivoFin = L.T("el servicio se detuvo de forma ordenada", "the service stopped cleanly");
         try
         {
+            sensores.Abrir();
+            eventos.Iniciar();
+            if (op.RegistrarArranques) arranques.Iniciar();
+            procesos.Medir(); // primera lectura: solo fija la referencia para calcular porcentajes
+            AbrirArchivosSesion(primera: true);
+            _inicioSesionMs = Reloj();
+
+            using var reloj = new PeriodicTimer(TimeSpan.FromMilliseconds(Math.Max(250, op.IntervaloMs)));
+            long ultimaMs = Reloj();
+            var ultimaHora = DateTime.Now;
+            long ultimaComprobacionDiscoMs = long.MinValue / 2;
+            bool sinEspacio = false;
+
             while (await reloj.WaitForNextTickAsync(parar))
             {
+                long ahoraMs = Reloj();
                 var ahora = DateTime.Now;
 
-                // Hueco largo: el PC estuvo suspendido o hibernado (también el "apagado" con inicio rápido).
-                var hueco = (ahora - ultimaMuestra).TotalSeconds;
-                if (op.HuecoNuevaSesionSegundos > 0 && hueco > op.HuecoNuevaSesionSegundos)
+                if (_sinSesion)
                 {
-                    Rotar(ultimaMuestra, "hueco", L.T(
-                        $"sin muestras durante {hueco:0} s: suspensión, hibernación o apagado con inicio rápido",
-                        $"no samples for {hueco:0} s: sleep, hibernation or shutdown with Fast Startup"));
-                    ultimaMuestra = DateTime.Now;
-                    continue;
+                    if (ahoraMs - _ultimoReintentoMs < 30_000) continue;
+                    if (!AbrirSesionNueva(ahoraMs)) continue;
+                    ultimaMs = ahoraMs; ultimaHora = ahora;
                 }
-                if (op.HorasMaxSesion > 0 && ahora - sesion.Inicio > TimeSpan.FromHours(op.HorasMaxSesion))
-                    Rotar(ahora, "rotacion", L.T($"la sesión llegó a {op.HorasMaxSesion} h", $"the session reached {op.HorasMaxSesion} h"));
 
-                // Portátil a batería: menos muestras para gastar menos.
-                if (op.IntervaloBateriaMs > op.IntervaloMs && ABateria() && (ahora - ultimaMuestra).TotalMilliseconds < op.IntervaloBateriaMs - 100)
-                    continue;
-                ultimaMuestra = ahora;
+                switch (Planificador.Decidir(ahoraMs, ultimaMs, _inicioSesionMs, ABateria(), op))
+                {
+                    case Planificador.Paso.Hueco:
+                        // Hueco largo: el PC estuvo suspendido o hibernado (también el "apagado" con inicio rápido).
+                        var segundos = (ahoraMs - ultimaMs) / 1000.0;
+                        Rotar(ultimaHora, "hueco", L.T(
+                            $"sin muestras durante {segundos.ToString("0", Inv)} s: suspensión, hibernación o apagado con inicio rápido",
+                            $"no samples for {segundos.ToString("0", Inv)} s: sleep, hibernation or shutdown with Fast Startup"), ahoraMs);
+                        ultimaMs = ahoraMs; ultimaHora = ahora;
+                        continue;
+                    case Planificador.Paso.Rotar:
+                        Rotar(ahora, "rotacion", L.T($"la sesión llegó a {op.HorasMaxSesion} h", $"the session reached {op.HorasMaxSesion} h"), ahoraMs);
+                        if (_sinSesion) continue;
+                        break;
+                    case Planificador.Paso.Saltar:
+                        // Portátil a batería: menos muestras para gastar menos.
+                        continue;
+                }
+                ultimaMs = ahoraMs; ultimaHora = ahora;
 
                 // Poco espacio en disco: se deja de grabar hasta que vuelva a haber.
-                if ((ahora - ultimaComprobacionDisco).TotalSeconds >= 60)
+                if (ahoraMs - ultimaComprobacionDiscoMs >= 60_000)
                 {
-                    ultimaComprobacionDisco = ahora;
+                    ultimaComprobacionDiscoMs = ahoraMs;
                     bool falta = EspacioLibreMB(op.CarpetaSalida) is long libre && op.MinLibreMB > 0 && libre < op.MinLibreMB;
                     if (falta != sinEspacio)
                     {
@@ -83,17 +111,33 @@ public sealed class Registrador(
                 TomarMuestra(ahora, parar);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (parar.IsCancellationRequested)
         {
             // Parada normal del servicio.
         }
+        catch (Exception e)
+        {
+            // Error que no se pudo absorber: se cierra la sesión y el proceso termina con código 1
+            // para que Windows lo reinicie (acciones de recuperación del servicio).
+            Fallo = true;
+            claveFin = "error";
+            motivoFin = L.T("el servicio se cerró por un error: ", "the service stopped because of an error: ") + e.Message;
+            log.LogCritical(e, L.T("Error grave: la Caja negra se cierra para que Windows la reinicie", "Fatal error: Caja negra exits so Windows restarts it"));
+        }
         finally
         {
-            eventos.Dispose();
-            arranques.Dispose();
-            CerrarSesion(DateTime.Now, "ordenado", motivoFin);
-            bitacora.Dispose();
-            sensores.Dispose();
+            try { eventos.Dispose(); } catch { }
+            try { arranques.Dispose(); } catch { }
+            if (!_sinSesion) CerrarSesion(DateTime.Now, claveFin, motivoFin);
+            try { bitacora.Dispose(); } catch { }
+            try { sensores.Dispose(); } catch { }
+        }
+        if (Fallo)
+        {
+            Environment.ExitCode = 1;
+            // Como servicio, terminar sin avisar al administrador de servicios hace que aplique "reiniciar a los 5 s".
+            // En consola basta con el código de salida (lo devuelve Program.cs).
+            if (Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService()) Environment.Exit(1);
         }
     }
 
@@ -135,16 +179,47 @@ public sealed class Registrador(
         }
     }
 
-    /// <summary>Cierra la sesión actual, abre otra y genera el resumen de la que se cerró.</summary>
-    private void Rotar(DateTime fin, string clave, string motivo)
+    /// <summary>Cierra la sesión actual, abre otra y genera el resumen de la que se cerró. Nunca lanza.</summary>
+    private void Rotar(DateTime fin, string clave, string motivo, long ahoraMs)
     {
         var anterior = sesion.Carpeta;
-        arranques.VolcarCuentas();
+        try { arranques.VolcarCuentas(); } catch (Exception e) { log.LogWarning(e, "VolcarCuentas"); }
         CerrarSesion(fin, clave, motivo);
-        sesion.Nueva();
-        bitacora.Reabrir();
-        AbrirArchivosSesion(primera: false);
         GenerarResumenEnSegundoPlano(anterior);
+        AbrirSesionNueva(ahoraMs);
+    }
+
+    /// <summary>
+    /// Abre la carpeta y los archivos de una sesión nueva. Si falla (disco lleno, carpeta bloqueada…),
+    /// no se para el servicio: se anota y se reintenta cada 30 s.
+    /// </summary>
+    private bool AbrirSesionNueva(long ahoraMs)
+    {
+        _ultimoReintentoMs = ahoraMs;
+        var antes = sesion.Carpeta;
+        try
+        {
+            sesion.Nueva();
+            bitacora.Reabrir();
+            AbrirArchivosSesion(primera: false);
+            _inicioSesionMs = ahoraMs;
+            if (_sinSesion) log.LogInformation(L.T("Sesión nueva abierta: {Carpeta}", "New session opened: {Carpeta}"), sesion.Carpeta);
+            _sinSesion = false;
+            return true;
+        }
+        catch (Exception e)
+        {
+            if (!_sinSesion) log.LogError(e, L.T("No se pudo abrir la sesión nueva; se reintenta cada 30 s", "Could not open the new session; retrying every 30 s"));
+            try { _csvSensores?.Dispose(); } catch { }
+            try { _csvProcesos?.Dispose(); } catch { }
+            _csvSensores = null; _csvProcesos = null;
+            // Se borra la carpeta a medio crear en este intento (solo esa: es nueva, nadie más la usa),
+            // para no dejar una carpeta vacía cada 30 s con el disco lleno.
+            if (!string.Equals(sesion.Carpeta, antes, StringComparison.OrdinalIgnoreCase))
+                try { if (Directory.Exists(sesion.Carpeta)) Directory.Delete(sesion.Carpeta, recursive: true); } catch { }
+            _sinSesion = true;
+            return false;
+        }
     }
 
     /// <summary>
